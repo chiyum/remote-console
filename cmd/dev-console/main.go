@@ -72,7 +72,7 @@ func main() {
 		Hub:       h,
 		Collector: collector,
 		Hooks:     hooks,
-		Launcher:  &server.Launcher{Cfg: cfg, Tmux: runner, Settle: 700 * time.Millisecond},
+		Launcher:  &server.Launcher{Cfg: cfg, Tmux: runner, Settle: 700 * time.Millisecond, CodexSurvive: server.DefaultCodexSurvive},
 		Tmux:      runner,
 		Static:    web.Static(),
 		Store:     store,

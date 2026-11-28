@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chiyum/remote-console/internal/config"
 	"github.com/chiyum/remote-console/internal/tmux"
@@ -36,8 +37,52 @@ type Launcher struct {
 	Now  func() time.Time
 	// Settle 是建立後確認 session 沒有立即結束的等待時間（測試可設 0）。
 	Settle time.Duration
+	// CodexSurvive 是 Codex session 認領後再觀察的時間（ADR 0010）：期間內結束就回 LaunchFailure（最後畫面＋結束碼）
+	// 並刪掉這個 session，不讓網頁導到一個已經不在的終端機。0＝不觀察（照舊認領即回）。
+	CodexSurvive time.Duration
 	// codexLocks：profile（小寫）→ 容量 1 的 channel，串行化同 profile 的 Codex 新開（見 codexLaunchLock）。
 	codexLocks sync.Map
+}
+
+// DefaultCodexSurvive 是正式服務使用的觀察時間；George 2026-11-29 同意「4 秒內就結束」視為沒開起來。
+const DefaultCodexSurvive = 4 * time.Second
+
+// LaunchFailure 是「session 沒有開起來」的結構化錯誤：handler 回 422，前端在新開表單下方顯示最後畫面與結束碼。
+//   - Message 是一句話原因（不含畫面，畫面另放 LastScreen，避免前端重複顯示）。
+//   - ExitCode 是 pane 的結束碼；取不到（例如 session 被整個刪掉）時為空字串。
+//   - LastScreen 是最後畫面原文，已截成最多 maxLastScreenLines 列／maxLastScreenBytes 位元組。
+type LaunchFailure struct {
+	Message    string
+	ExitCode   string
+	LastScreen string
+}
+
+func (e *LaunchFailure) Error() string { return e.Message }
+
+const (
+	maxLastScreenLines = 80
+	maxLastScreenBytes = 8 << 10
+)
+
+// tailScreen 去掉尾端空白行後只留最後 maxLastScreenLines 列、最多 maxLastScreenBytes 位元組（從尾端算，切在 UTF-8 字元邊界）。
+// 結束前的錯誤訊息通常在最下面，所以保留尾端；限制長度是因為畫面會原樣進 JSON 與網頁。
+func tailScreen(s string) string {
+	lines := strings.Split(strings.TrimRight(s, " \t\r\n"), "\n")
+	for i := range lines {
+		lines[i] = strings.TrimRight(lines[i], " \t\r")
+	}
+	if len(lines) > maxLastScreenLines {
+		lines = lines[len(lines)-maxLastScreenLines:]
+	}
+	out := strings.Join(lines, "\n")
+	if len(out) > maxLastScreenBytes {
+		cut := len(out) - maxLastScreenBytes
+		for cut < len(out) && !utf8.RuneStart(out[cut]) {
+			cut++
+		}
+		out = out[cut:]
+	}
+	return out
 }
 
 // 有 aiuse 時，所有 Codex profile 一律交給 aiuse 建 session 再認領（見 launchViaAiuse），
@@ -252,8 +297,20 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 		return tmux.Session{}, false, fmt.Errorf("同時出現多個新的 %s Codex session（%s），無法判定哪個是這次開的；請在總覽頁直接點選", req.Profile, strings.Join(names, "、"))
 	}
 	claim := func(s tmux.Session) (LaunchResult, error) {
+		// 認領當下就開始保留死掉的 pane（先於等 helper 結束），縮小「Codex 一開就結束、畫面跟著消失」的空窗。
+		// aiuse 標 ready 之後不再驗 remain-on-exit，在這之後改設不會讓它的 no-attach 驗證失敗。
+		watch := l.beginSurviveWatch(ctx, s, id)
 		l.waitHelperExit(ctx, id)
+		if watch != nil {
+			if err := watch(); err != nil {
+				return LaunchResult{}, err
+			}
+		}
 		return LaunchResult{Name: s.Name, TermURL: "/term/?arg=" + s.Name, Dir: dir}, nil
+	}
+	// helperFailure 把 aiuse 自己失敗的情況也轉成結構化錯誤：helper pane 的輸出就是 aiuse 印的錯誤訊息。
+	helperFailure := func(msg, status string) error {
+		return &LaunchFailure{Message: msg, ExitCode: status, LastScreen: tailScreen(tmux.CapturePane(ctx, l.Tmux, id))}
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -271,7 +328,7 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 			if ok {
 				return claim(s)
 			}
-			return LaunchResult{}, fmt.Errorf("aiuse 結束（exit %s）但沒有建立可認領的 codex session：%s", status, tmux.CapturePane(ctx, l.Tmux, id))
+			return LaunchResult{}, helperFailure(fmt.Sprintf("aiuse 結束（exit %s）但沒有建立可認領的 codex session", status), status)
 		}
 		select {
 		case <-ctx.Done():
@@ -279,7 +336,72 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return LaunchResult{}, fmt.Errorf("aiuse 未在 15 秒內建立 codex session：%s", tmux.CapturePane(ctx, l.Tmux, id))
+	return LaunchResult{}, helperFailure("aiuse 未在 15 秒內建立 codex session", "")
+}
+
+// surviveWatchPoll 是觀察期間查 pane 狀態的間隔。
+const surviveWatchPoll = 200 * time.Millisecond
+
+// beginSurviveWatch 對剛認領的 Codex session 設 remain-on-exit on，回傳「等到觀察期滿」的函式；CodexSurvive 為 0 時回 nil（不觀察）。
+//   - 目標一律用 session id（$N），不用名稱：名稱有前綴比對問題，id 在同一 tmux server 內唯一。
+//   - 觀察期從認領當下起算，所以實際上是「建立後至少 CodexSurvive」。
+//   - 期間 pane 結束：擷取最後畫面與結束碼，只刪這個 id，回 LaunchFailure。
+//   - session 整個不見（例如被 aiuse 清掉）：沒有畫面可擷取，退回 helper pane 的輸出，結束碼不明。
+//   - 撐過觀察期：把 remain-on-exit 設回 off（aiuse 原本的設定），之後結束即消失的既有行為不變。
+//   - ctx 取消（瀏覽器斷線）：仍以背景 context 還原 remain-on-exit，不留下「死了還掛著」的 session。
+func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helperID string) func() error {
+	if l.CodexSurvive <= 0 || !tmux.IsSessionID(s.ID) {
+		return nil
+	}
+	if _, err := l.Tmux.Run(ctx, "set-option", "-q", "-t", s.ID, "remain-on-exit", "on"); err != nil {
+		// 設不上仍照常觀察：至少看得出 session 是否整個消失。
+		log.Printf("[launch] %s（%s）設 remain-on-exit 失敗：%v", s.Name, s.ID, err)
+	}
+	deadline := time.Now().Add(l.CodexSurvive)
+	restore := func() {
+		if _, err := l.Tmux.Run(context.Background(), "set-option", "-q", "-t", s.ID, "remain-on-exit", "off"); err != nil {
+			log.Printf("[launch] %s（%s）還原 remain-on-exit 失敗：%v", s.Name, s.ID, err)
+		}
+	}
+	return func() error {
+		for {
+			out, err := l.Tmux.Run(ctx, "display-message", "-p", "-t", s.ID, "#{session_id}:#{pane_dead}:#{pane_dead_status}")
+			if ctx.Err() != nil {
+				restore()
+				return ctx.Err()
+			}
+			gotID, rest, _ := strings.Cut(strings.TrimSpace(out), ":")
+			if err != nil || gotID != s.ID {
+				// display-message 對不存在的目標會報錯；id 對不上也當成不在（不對別的 session 下任何動作）。
+				return &LaunchFailure{Message: "Codex session 建立後立刻被關閉", LastScreen: tailScreen(tmux.CapturePane(context.Background(), l.Tmux, helperID))}
+			}
+			if dead, status, _ := strings.Cut(rest, ":"); dead == "1" {
+				screen := l.lastScreen(s.ID)
+				if err := tmux.KillSessionChecked(context.Background(), l.Tmux, s.ID); err != nil {
+					log.Printf("[launch] 刪除提早結束的 %s（%s）失敗：%v", s.Name, s.ID, err)
+				}
+				log.Printf("[launch] %s 建立後 %s 內結束（exit %s），已刪除", s.Name, l.CodexSurvive, status)
+				return &LaunchFailure{Message: fmt.Sprintf("Codex session 建立後 %s 內就結束了", l.CodexSurvive), ExitCode: status, LastScreen: screen}
+			}
+			if !time.Now().Before(deadline) {
+				restore()
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				restore()
+				return ctx.Err()
+			case <-time.After(min(surviveWatchPoll, time.Until(deadline))):
+			}
+		}
+	}
+}
+
+// lastScreen 取死掉 pane 的最後畫面（含捲回區最後 maxLastScreenLines 列；-J 把被折行的長行接回）。
+// 用背景 context：瀏覽器剛好斷線時仍要擷取並刪掉這個 session。
+func (l *Launcher) lastScreen(id string) string {
+	out, _ := l.Tmux.Run(context.Background(), "capture-pane", "-p", "-J", "-S", fmt.Sprintf("-%d", maxLastScreenLines), "-t", id)
+	return tailScreen(out)
 }
 
 // helperDead 回報 helper pane 是否已結束與其 exit status；查不到 pane 視為未結束（交給逾時處理）。

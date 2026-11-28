@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -174,17 +175,34 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, id Identit
 	}
 	res, err := s.Launcher.Launch(r.Context(), req)
 	if err != nil {
-		code := http.StatusInternalServerError
-		if errors.Is(err, validate.ErrInvalid) {
-			code = http.StatusBadRequest
-		}
 		log.Printf("[launch] %s 拒絕/失敗 %+v：%v", id.Login, req, err)
-		writeJSON(w, code, map[string]string{"error": err.Error()})
+		code, body := launchErrorResponse(err)
+		writeJSON(w, code, body)
 		return
 	}
 	log.Printf("[launch] %s 建立 %s（%s %s @ %s）", id.Login, res.Name, req.Tool, req.Profile, res.Dir)
 	s.Collector.Trigger()
 	writeJSON(w, http.StatusCreated, res)
+}
+
+// launchErrorResponse 把新開失敗轉成 HTTP 回應：
+//   - 輸入不合法 → 400 {error}
+//   - session 沒有開起來（LaunchFailure）→ 422 {error, exitCode, lastScreen}；exitCode 是數字，取不到時為 null。
+//     前端看到 lastScreen 欄位就改在新開表單下方顯示最後畫面，不導到終端機（ADR 0010）。
+//   - 其他 → 500 {error}
+func launchErrorResponse(err error) (int, any) {
+	if errors.Is(err, validate.ErrInvalid) {
+		return http.StatusBadRequest, map[string]string{"error": err.Error()}
+	}
+	var lf *LaunchFailure
+	if errors.As(err, &lf) {
+		var code *int
+		if n, convErr := strconv.Atoi(lf.ExitCode); convErr == nil {
+			code = &n
+		}
+		return http.StatusUnprocessableEntity, map[string]any{"error": lf.Message, "exitCode": code, "lastScreen": lf.LastScreen}
+	}
+	return http.StatusInternalServerError, map[string]string{"error": err.Error()}
 }
 
 // handleTerm 反代到 ttyd 的 unix socket。arg（session 名）在這裡先驗一次：格式合法且 session 存在；

@@ -235,6 +235,9 @@ func KillSessionChecked(ctx context.Context, r Runner, id string) error {
 
 var sessionIDRe = regexp.MustCompile(`^\$[0-9]{1,9}$`)
 
+// IsSessionID 判斷字串是否為 tmux session id（$N）；要對 session 下指令的呼叫端用它擋掉名稱形式的目標。
+func IsSessionID(id string) bool { return sessionIDRe.MatchString(id) }
+
 // TitleOn 是 @dc_title 的「dev-console 正在管 tab 標題」值；清空中的值為 "clearing:<unix 秒>"。
 const TitleOn = "on"
 
