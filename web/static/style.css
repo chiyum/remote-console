@@ -81,12 +81,16 @@ details summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
 .sfield { position: relative; flex: 1 1 auto; min-width: 0; }
 #q { width: 100%; height: var(--hit); padding: 0 40px 0 12px; }
 #q::-webkit-search-cancel-button { display: none; }
+/* 空白時清除鈕不顯示，把它預留的右側空間還給提示文字（手機 390 寬才放得下「路徑」）。 */
+#q:placeholder-shown { padding-right: 12px; }
 .sfield-clear { position: absolute; right: 0; top: 0; width: var(--hit); height: var(--hit); min-height: var(--hit); padding: 0; border: 0; background: none;
   color: var(--muted); font-size: 16px; justify-content: center; }
 #need-me { height: var(--hit); padding: 0 12px; border-radius: 999px; font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); flex: none; }
 #need-me .nm-n { font-weight: 400; }
 #need-me.has-n { color: var(--fg); }
 #need-me.has-n .nm-n { color: var(--red); font-weight: 700; }
+/* 淺色模式白底上的紅字對比不足（約 3:1），只加深這個計數，不動狀態色。 */
+@media (prefers-color-scheme: light) { #need-me.has-n .nm-n { color: color-mix(in srgb, var(--red) 75%, #000); } }
 #need-me[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
 #need-me[aria-pressed="true"] .nm-n { color: inherit; }
 @media (hover: hover) { #need-me[aria-pressed="false"]:hover { background-image: linear-gradient(var(--hover), var(--hover)); } }
@@ -135,7 +139,11 @@ details summary { cursor: pointer; color: var(--muted); padding: 6px 0; }
 div.srow-main { cursor: default; }
 a.srow-main:active { background-image: linear-gradient(var(--press), var(--press)); }
 a.srow-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 10px; }
-@media (hover: hover) { a.srow-main:hover { background-image: linear-gradient(var(--hover), var(--hover)); } }
+@media (hover: hover) {
+  a.srow-main:hover { background-image: linear-gradient(var(--hover), var(--hover)); }
+  /* 滑過整列時右側箭頭欄一起變色，整列看起來是同一個可點區塊。 */
+  .srow-bar:hover .srow-more { background: var(--hover); color: var(--fg); }
+}
 .srow-l1 { display: flex; gap: 8px; align-items: center; min-width: 0; line-height: 22px; }
 .srow-title { font-size: 15px; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 .srow-time { font-size: 12px; color: var(--muted); flex: none; font-variant-numeric: tabular-nums; margin-left: auto; }

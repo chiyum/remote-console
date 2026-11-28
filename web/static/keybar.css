@@ -86,7 +86,7 @@ html.dc-kb-open #terminal-container {
 #dc-keybar.dc-kb-has-msg #dc-kb-msg {
   display: block;
 }
-/* 收起時的 dock：返回清單＋展開按鍵並排在右下角（原本 toggle 的位置）。透明度 0.7：返回入口必須看得到（A7）。 */
+/* 收起時的 dock：返回清單＋展開按鍵並排在右下角（原本 toggle 的位置）。透明度 0.85：返回入口必須看得清楚（A7）。 */
 #dc-dock {
   position: fixed;
   right: 0.4em;
@@ -94,16 +94,16 @@ html.dc-kb-open #terminal-container {
   z-index: 1000;
   display: flex;
   gap: 0.35em;
-  opacity: 0.7;
+  opacity: 0.85;
   font: 600 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   user-select: none;
   -webkit-user-select: none;
 }
+/* 兩顆都沿用原 toggle 樣式；高度與按鍵列一致（2.6em），手機上依縮放倍率放大後仍達觸控大小。 */
 #dc-dock button,
 #dc-dock .dc-kb-back {
-  padding: 0.3em 0.6em;
-}
-#dc-dock button {
+  min-height: 2.6em;
+  padding: 0 0.7em;
   color: #e6edf3;
 }
 #dc-dock:hover,

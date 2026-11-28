@@ -206,15 +206,15 @@ function baseTitle(c) {
   return { text: c.name, short: false };
 }
 
-/** 摘要（A8）：先用目前狀態訊息，沒有才用最後一段回覆的第一個非空行；唯讀卡兩者都沒有時顯示目錄。 */
+/** 摘要（A8）：先用目前狀態訊息，沒有才用最後回覆的第一段（空行分段）非空文字，段內換行壓成空白；唯讀卡兩者都沒有時顯示目錄。 */
 function summaryOf(c) {
   const msg = (c.status?.message || "").trim();
   if (msg) return { text: msg, from: "status" };
-  const line = (c.transcript?.lastText || "")
-    .split("\n")
-    .map((s) => s.trim())
+  const para = (c.transcript?.lastText || "")
+    .split(/\n\s*\n/)
+    .map((p) => p.replace(/\s+/g, " ").trim())
     .find(Boolean);
-  if (line) return { text: line, from: "reply" };
+  if (para) return { text: para, from: "reply" };
   if (c.process?.cwd) return { text: c.process.cwd, from: "cwd" };
   return { text: "", from: "" };
 }
@@ -615,6 +615,15 @@ function skeleton() {
 }
 
 // 搜尋與「需要我」
+// 手機窄寬放不下完整提示（會被截到看不見「路徑」）：窄寬改用短文案，兩者都點出可以搜路徑。
+{
+  const q = $("#q");
+  const full = q.placeholder;
+  const narrow = matchMedia("(max-width: 480px)");
+  const applyPh = () => (q.placeholder = narrow.matches ? q.dataset.phShort : full);
+  applyPh();
+  narrow.addEventListener("change", applyPh);
+}
 $("#q").addEventListener("input", (e) => {
   query = e.target.value;
   setHidden($("#q-clear"), !query);
