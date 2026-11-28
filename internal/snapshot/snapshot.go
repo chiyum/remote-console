@@ -262,6 +262,11 @@ func (c *Collector) collect(ctx context.Context) (Snapshot, []Card, bool) {
 	}
 	keepTranscripts := map[string]bool{}
 	for _, s := range sessions {
+		// 新開 Codex 的臨時 helper（ADR 0010）不列成卡片：它會在觀察期內存在 4～7 秒，列出來會被算進「未知」。
+		// 只略過卡片；它的 pane tty 仍在上面的 paneTTYs 裡，裡面跑的 aiuse 不會被誤判成不在 tmux 的唯讀卡。
+		if tmux.IsLaunchHelper(s) {
+			continue
+		}
 		card := Card{Session: s}
 		if validate.SessionName(s.Name) {
 			card.TermURL = "/term/?arg=" + s.Name

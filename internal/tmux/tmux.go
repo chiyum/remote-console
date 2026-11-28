@@ -55,6 +55,8 @@ type Session struct {
 	// 權威資料在 sessionmeta；只用來判斷 tmux 端要不要補設，不送前端。
 	DCNickname string `json:"-"`
 	DCTitle    string `json:"-"`
+	// DCCreated 是 dev-console 建立 session 時寫的 @dc_created（"1"）；用來確認 dc-launch-* 是本服務自己的臨時 helper，不送前端。
+	DCCreated  string `json:"-"`
 	ActivePane *Pane  `json:"activePane,omitempty"`
 }
 
@@ -70,7 +72,7 @@ type Pane struct {
 	TTY string `json:"-"`
 }
 
-const sessionFmt = "#{session_id}\t#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{@aiuse_managed}\t#{@aiuse_profile}\t#{@aiuse_tool}\t#{session_windows}\t#{@aiuse_ready}\t#{@aiuse_launch_token}\t#{@dc_nickname}\t#{@dc_title}"
+const sessionFmt = "#{session_id}\t#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{@aiuse_managed}\t#{@aiuse_profile}\t#{@aiuse_tool}\t#{session_windows}\t#{@aiuse_ready}\t#{@aiuse_launch_token}\t#{@dc_nickname}\t#{@dc_title}\t#{@dc_created}"
 const paneFmt = "#{session_name}\t#{pane_id}\t#{&&:#{pane_active},#{window_active}}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_dead}\t#{pane_tty}"
 
 // noServer 判斷「tmux server 沒在跑」，這不是錯誤，只是沒有 session。
@@ -135,6 +137,9 @@ func ParseSessions(out string) []Session {
 		}
 		if len(f) >= 13 {
 			s.DCNickname, s.DCTitle = f[11], f[12]
+		}
+		if len(f) >= 14 {
+			s.DCCreated = f[13]
 		}
 		res = append(res, s)
 	}
@@ -234,6 +239,18 @@ func KillSessionChecked(ctx context.Context, r Runner, id string) error {
 }
 
 var sessionIDRe = regexp.MustCompile(`^\$[0-9]{1,9}$`)
+
+// LaunchHelperPrefix 是網頁新開 Codex 時，dev-console 讓 aiuse 在裡面跑的臨時 helper session 名稱前綴（dc-launch-<12 位 hex token>）。
+const LaunchHelperPrefix = "dc-launch-"
+
+var launchHelperRe = regexp.MustCompile(`^dc-launch-[0-9a-f]{12}$`)
+
+// IsLaunchHelper 判斷 session 是否為 dev-console 自己建的臨時 helper：名稱完全符合 dc-launch-<12 位小寫 hex>
+// 且帶 @dc_created=1，兩者都要成立。總覽不列它（它只活到認領＋觀察期結束，列出來會被算進「未知」）；
+// 使用者自己取了相近名稱、但不是本服務建的 session（沒有 @dc_created）照常顯示。
+func IsLaunchHelper(s Session) bool {
+	return s.DCCreated == "1" && launchHelperRe.MatchString(s.Name)
+}
 
 // IsSessionID 判斷字串是否為 tmux session id（$N）；要對 session 下指令的呼叫端用它擋掉名稱形式的目標。
 func IsSessionID(id string) bool { return sessionIDRe.MatchString(id) }

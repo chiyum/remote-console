@@ -188,7 +188,7 @@ TS_API_TOKEN=... scripts/tailscale-acl.sh --src you@example.com --ip 100.x.y.z -
 - 新開 session：Session 分頁工具列的「＋」（桌機寫「＋ 新開 session」）→ 選 Claude／Codex（aiuse 模式再選 profile）→ 開始，會自動跳到終端機。目錄預設 `~`，「指定目錄」是收起的進階選項（接受 `~/...` 或絕對路徑，必須在 home 之下）。
   - 直接模式：session 名 `dc-claude-<UTC>-<hex>`／`dc-codex-<UTC>-<hex>`，標 `@dc_created=1`、不寫任何 `@aiuse_*` 標記（見「兩種模式」）。
   - Claude（aiuse 模式）：session 名 `aiuse-claude-<profile>-<UTC>-<hex>`，標記與 aiuse 自己開的相同，`aiuse sessions list` 看得到。
-  - Codex（aiuse 模式，所有 profile，含日後新增）：在臨時 `dc-launch-<token>` session 裡跑 aiuse（帶 `AIUSE_TMUX_NO_ATTACH=<token>`，aiuse 只在名稱與 token 相符時才「建了不 attach」），由 aiuse 自己建 `aiuse-codex-<profile>-*` session，再認領它（ADR 0008）：
+  - Codex（aiuse 模式，所有 profile，含日後新增）：在臨時 `dc-launch-<token>` session 裡跑 aiuse（帶 `AIUSE_TMUX_NO_ATTACH=<token>`，aiuse 只在名稱與 token 相符時才「建了不 attach」），由 aiuse 自己建 `aiuse-codex-<profile>-*` session，再認領它（ADR 0008）。臨時 session 名稱固定是 `dc-launch-<12 位小寫 hex>` 並帶 `@dc_created=1`，兩者都符合的不會出現在總覽（ADR 0010）：
     - 只看本次新出現（建立前不存在）、已有 `@aiuse_ready=1`、標記為 `codex-direct-v1`（profile 完全相同）或 `codex-v1`（aiuse 會把 profile 轉小寫，比對不分大小寫）的 session。哪個 profile 走哪種標記由 aiuse 決定，dev-console 不維護 profile 名單。
     - 帶 `@aiuse_launch_token` 的必須等於本次 token（不符＝別次新開，絕不認領），相符就立刻認領。
     - 不帶 token 的（舊版 aiuse）只在臨時 pane 裡的 aiuse 以 exit 0 結束後才接受，而且必須唯一；同時出現兩個以上就回錯誤，不猜。

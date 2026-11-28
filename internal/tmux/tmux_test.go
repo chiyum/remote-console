@@ -100,6 +100,26 @@ func TestParseSessionsReadsDCOptions(t *testing.T) {
 	}
 }
 
+// @dc_created 是第 14 欄；IsLaunchHelper 要名稱完全符合 dc-launch-<12 位小寫 hex> 且帶 @dc_created=1。
+func TestIsLaunchHelper(t *testing.T) {
+	out := "$1\tdc-launch-0123456789ab\t1\t1\t0\t\t\t\t1\t\t\t\t\t1\n"
+	s := ParseSessions(out)
+	if len(s) != 1 || s[0].DCCreated != "1" || !IsLaunchHelper(s[0]) {
+		t.Fatalf("應解析出 @dc_created 並判定為 helper：%+v", s)
+	}
+	for _, c := range []Session{
+		{Name: "dc-launch-0123456789ab"},                   // 沒有 @dc_created：使用者自己取的名字
+		{Name: "dc-launch-0123456789", DCCreated: "1"},     // hex 長度不對
+		{Name: "dc-launch-0123456789abc", DCCreated: "1"},  // 太長
+		{Name: "x-dc-launch-0123456789ab", DCCreated: "1"}, // 前綴不完全
+		{Name: "dc-claude-20261129T000000Z-abcdef", DCCreated: "1"},
+	} {
+		if IsLaunchHelper(c) {
+			t.Fatalf("不應判定為 helper：%+v", c)
+		}
+	}
+}
+
 func TestWebKeyWhitelist(t *testing.T) {
 	want := map[string]string{
 		"esc": "Escape", "tab": "Tab", "btab": "BTab", "up": "Up", "down": "Down", "left": "Left", "right": "Right",

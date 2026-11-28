@@ -249,7 +249,7 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 	}
 	start := time.Now().Add(-2 * time.Second)
 	token := randHex(6)
-	helper := "dc-launch-" + token
+	helper := tmux.LaunchHelperPrefix + token
 	spec := tmux.NewSessionSpec{
 		Name: helper, Dir: dir,
 		Env:  append(env, "AIUSE_TMUX_NO_ATTACH="+token),

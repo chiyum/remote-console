@@ -22,6 +22,7 @@
 - **就地更新（keyed reconcile）**：以卡片 id（`$N`／`proc:<pid>`）為穩定鍵，`Map<id, 列>` 保存節點與子節點參照；每份快照只改有變化的文字與屬性（值相同就不碰 DOM），新 id 建節點、消失的 id 移除，篩選只切 `hidden`。15 秒計時只更新相對時間文字。任務列以任務檔路徑為鍵做同樣處理；已封存清單內容沒變就不重建。
 - **排序鍵與互動鎖**：不用 `activity` 排序（工作中的 session 每秒都在變，列會一直換位）。等你處理組依 `status.updatedAt` 由舊到新，其餘依建立時間由新到舊。手指按著清單、放開後 1.5 秒內、焦點在清單內、或有詳情展開時，既有列不移動（只就地更新，新列照插入），鎖解除時一次套用。插入／移除／移動後以「工具列下第一個看得到的列」為錨點補償捲動（iOS Safari 不支援 `overflow-anchor`）；在頁面最上方（`scrollY=0`）時不補償，新出現的等你列要讓人看見。
 - **返回清單**：主頁點列前把分頁、`scrollY`、該列 id 與它在視窗中的位置寫進 sessionStorage；回到主頁時（30 分鐘內）等第一份快照畫好後，讓該列回到原本的相對位置，該列不在就回原 `scrollY`。終端機頁的「← 清單」由 keybar 注入：展開時是按鍵列第一顆，收起時與「⌨ 按鍵」並排在右下角；是 `<a href="/#sessions">`，不呼叫 `history.back()`（從新開表單直接進來的終端機沒有可退的主頁）。
+- **不列臨時 helper**：新開 Codex 時讓 aiuse 在裡面跑的 `dc-launch-<token>` 會在觀察期間存在 4～7 秒，列出來會被算進「未知」。快照只略過「名稱完全符合 `^dc-launch-[0-9a-f]{12}$` 且帶 `@dc_created=1`」的 session（`tmux.IsLaunchHelper`），使用者自己取相近名稱的 session 照常顯示；helper 的 pane tty 仍計入「在 tmux 裡」，裡面的 aiuse 不會被誤判成唯讀卡。
 - **零建置**：維持原生 HTML／CSS／JS、Go embed，不引入框架、套件或外部資源；新增的 CSS 變數都由既有變數推導。
 
 ### 新開 Codex 的存活確認
@@ -29,7 +30,7 @@
 - 認領到 aiuse 建出的 session 後，**立刻**對它（以 `$N` 為目標，不用名稱）設 `remain-on-exit on`，再等臨時 helper 結束，然後每 200ms 以 `display-message '#{session_id}:#{pane_dead}:#{pane_dead_status}'` 查到「認領後 `CodexSurvive`」為止（正式 4 秒，`Launcher.CodexSurvive`；0＝不觀察，測試用）。
   - aiuse 標 ready 之後不再驗 `remain-on-exit`（2026-11-29 讀 aiuse 原始碼確認），所以這時改設不會讓它的 no-attach 驗證失敗。
 - **期間結束**：以 `capture-pane -p -J -S -80` 取最後畫面（含捲回區），去掉 tmux 的「Pane is dead (status N, …)」橫幅，只留最後 80 列、8KB（切在 UTF-8 字元邊界）；`kill-session -t $N` 只刪這一個；回 `LaunchFailure`。
-- **session 整個不見**（`display-message` 失敗或回來的 id 不符）：沒有 pane 可擷取，改用臨時 helper pane 的輸出，結束碼不明。
+- **session 整個不見**（`display-message` 失敗或回來的 id 不符，且 `has-session -t $N` 也確認不在）：沒有 pane 可擷取，改用臨時 helper pane 的輸出，結束碼不明。
 - **撐過觀察期**：`remain-on-exit` 設回 `off`（aiuse 原本的值），之後結束即消失的既有行為不變。
 - **查詢暫時失敗**：`display-message` 失敗或 id 不符時，以背景 context `has-session -t $N` 區分；還在就當成暫時性錯誤繼續觀察（期滿照常認領），真的不在才走上面「整個不見」。避免一次查詢失敗就誤報「被關閉」、又把活著的 session 留在 `remain-on-exit on`。
 - **ctx 取消**（瀏覽器斷線、服務關閉）：以背景 context（2 秒上限）再查一次。已死 → 照提早結束處理（擷取、刪掉、回 `LaunchFailure` 讓 handler 觸發快照）；不在 → 同「整個不見」；還活著 → 還原 `off`。只還原不夠：tmux 3.7c 實測 `remain-on-exit` 從 on 改回 off 不會回收已經死掉的 pane，session 會一直留著。
