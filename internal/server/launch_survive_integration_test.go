@@ -128,3 +128,50 @@ func TestLastScreenRealTmuxIncludesHistoryWithoutBanner(t *testing.T) {
 		t.Fatalf("應只剩程式輸出：%q（可見畫面：%q）", got, tmux.CapturePane(ctx, r, id))
 	}
 }
+
+// 真 tmux：pane 在觀察期間死掉之後才取消（瀏覽器斷線或服務關閉）：session 必須被刪掉。
+// remain-on-exit 設回 off 不會回收已死的 pane（tmux 3.7c 實測），只還原會留下殭屍 session。
+func TestSurviveWatchRealTmuxCancelledAfterDeathKills(t *testing.T) {
+	r := newIsoSurviveTmux(t)
+	other := isoSession(t, r, "bystander2", "sleep", "30")
+	s := isoSession(t, r, "diesthencancel", "sh", "-c", "sleep 0.3; echo bye; exit 4")
+	l := &Launcher{Tmux: r, CodexSurvive: 10 * time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	// beginSurviveWatch 只設 remain-on-exit on，還沒開始輪詢；等 pane 確實死掉再取消，才呼叫 watch，
+	// 讓第一步就走取消路徑（不靠輪詢與取消的先後順序）。
+	watch := l.beginSurviveWatch(ctx, s, other.ID)
+	for i := 0; i < 40; i++ {
+		if out, _ := r.Run(context.Background(), "display-message", "-p", "-t", s.ID, "#{pane_dead}"); strings.TrimSpace(out) == "1" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	err := watch()
+	var lf *LaunchFailure
+	if !errors.As(err, &lf) || lf.ExitCode != "4" {
+		t.Fatalf("已死的 pane 應回 LaunchFailure（exit 4）：%#v %v", lf, err)
+	}
+	if tmux.HasSession(context.Background(), r, "diesthencancel") {
+		t.Fatal("已死的 session 應被刪除，不能留下殭屍")
+	}
+	if !tmux.HasSession(context.Background(), r, "bystander2") {
+		t.Fatal("不得影響其他 session")
+	}
+}
+
+// 真 tmux：還活著時取消 → 回 ctx 錯誤、session 留著、remain-on-exit 還原成 off。
+func TestSurviveWatchRealTmuxCancelledWhileAliveRestores(t *testing.T) {
+	r := newIsoSurviveTmux(t)
+	s := isoSession(t, r, "alivecancel", "sleep", "30")
+	l := &Launcher{Tmux: r, CodexSurvive: 10 * time.Second}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if err := l.beginSurviveWatch(ctx, s, s.ID)(); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("應回 ctx 錯誤：%v", err)
+	}
+	out, err := r.Run(context.Background(), "show-options", "-w", "-v", "-t", s.ID, "remain-on-exit")
+	if err != nil || strings.TrimSpace(out) != "off" || !tmux.HasSession(context.Background(), r, "alivecancel") {
+		t.Fatalf("活著的 session 應保留且 remain-on-exit 還原 off：%q %v", out, err)
+	}
+}

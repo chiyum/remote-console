@@ -84,7 +84,13 @@ func main() {
 	go ttydWatch.Run(ctx)
 	go collector.Run(ctx)
 
-	ui := &http.Server{Addr: cfg.ListenAddr, Handler: srv.UIHandler(), ReadHeaderTimeout: 10 * time.Second}
+	// 關閉服務時先取消所有進行中請求的 context：新開 Codex 正在觀察期（ADR 0010）的請求會立刻走取消路徑——
+	// 已死的 session 刪掉、活著的把 remain-on-exit 還原 off——幾毫秒內就收尾，不必把 Shutdown 等待拉長到
+	// 涵蓋觀察期與 helper 等待（launchd 停服務的 SIGKILL 期限短於最壞情況的新開時間）。SSE 也因此立即結束。
+	reqCtx, cancelReqs := context.WithCancel(context.Background())
+	defer cancelReqs()
+	ui := &http.Server{Addr: cfg.ListenAddr, Handler: srv.UIHandler(), ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return reqCtx }}
 	hk := &http.Server{Addr: cfg.HookAddr, Handler: srv.HookHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second}
 	errc := make(chan error, 2)
 	go func() { errc <- ui.ListenAndServe() }()
@@ -97,6 +103,7 @@ func main() {
 		log.Fatalf("listener 結束：%v", err)
 	case <-ctx.Done():
 	}
+	cancelReqs()
 	shut, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = ui.Shutdown(shut)

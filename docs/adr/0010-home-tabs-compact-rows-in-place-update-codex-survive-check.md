@@ -30,7 +30,10 @@
   - aiuse 標 ready 之後不再驗 `remain-on-exit`（2026-11-29 讀 aiuse 原始碼確認），所以這時改設不會讓它的 no-attach 驗證失敗。
 - **期間結束**：以 `capture-pane -p -J -S -80` 取最後畫面（含捲回區），去掉 tmux 的「Pane is dead (status N, …)」橫幅，只留最後 80 列、8KB（切在 UTF-8 字元邊界）；`kill-session -t $N` 只刪這一個；回 `LaunchFailure`。
 - **session 整個不見**（`display-message` 失敗或回來的 id 不符）：沒有 pane 可擷取，改用臨時 helper pane 的輸出，結束碼不明。
-- **撐過觀察期**：`remain-on-exit` 設回 `off`（aiuse 原本的值），之後結束即消失的既有行為不變。瀏覽器在觀察期間斷線（ctx 取消）時也以背景 context 還原。
+- **撐過觀察期**：`remain-on-exit` 設回 `off`（aiuse 原本的值），之後結束即消失的既有行為不變。
+- **查詢暫時失敗**：`display-message` 失敗或 id 不符時，以背景 context `has-session -t $N` 區分；還在就當成暫時性錯誤繼續觀察（期滿照常認領），真的不在才走上面「整個不見」。避免一次查詢失敗就誤報「被關閉」、又把活著的 session 留在 `remain-on-exit on`。
+- **ctx 取消**（瀏覽器斷線、服務關閉）：以背景 context（2 秒上限）再查一次。已死 → 照提早結束處理（擷取、刪掉、回 `LaunchFailure` 讓 handler 觸發快照）；不在 → 同「整個不見」；還活著 → 還原 `off`。只還原不夠：tmux 3.7c 實測 `remain-on-exit` 從 on 改回 off 不會回收已經死掉的 pane，session 會一直留著。
+- **服務關閉**：UI server 的 `BaseContext` 由 main 持有，關閉時先取消所有進行中請求再 `Shutdown`（3 秒），觀察中的新開立刻走上面的取消路徑收尾。沒有選擇把 `Shutdown` 等待拉長到涵蓋觀察期：最壞情況的新開（15 秒等 aiuse＋10 秒等 helper＋4 秒觀察）會超過 launchd 停服務的 SIGKILL 期限。
 - aiuse 自己失敗（臨時 pane 結束但沒有 ready 的 session、15 秒逾時）也改回同一個 `LaunchFailure`，畫面是 aiuse 印在臨時 pane 的錯誤。
 - **HTTP**：`LaunchFailure` → 422 `{"error","exitCode","lastScreen"}`，`exitCode` 是數字或 `null`；同時觸發快照重算，清單立刻拿掉被刪的 session。輸入不合法仍是 400、其他 500。前端看到 422 帶 `lastScreen` 就留在主頁，在新開表單下方顯示「<工具> · <profile> 沒有開起來」、結束碼與畫面原文（`textContent`、`white-space: pre`、可捲、不自動消失），不導到終端機。
 - Claude 的新開流程（`startAndSettle`，0.7 秒後確認沒立即結束）不變。
@@ -53,6 +56,7 @@
 
 - 新開 Codex 的回應比以前慢約 4 秒（擁有者同意門檻 4 秒）；同 profile 的下一次新開也要等這段（鎖涵蓋到 helper 刪除）。
 - 4 秒後才結束的 Codex 仍會導到終端機後看到連線關閉，這時 session 已照 aiuse 的設定消失；門檻是擁有者定的取捨。
+- 服務關閉時，還沒認領到的新開（仍在等 aiuse 建立）會被取消：aiuse 之後若仍建出 session，它是一個普通的 Codex session（照 aiuse 的設定，結束即消失），不受觀察期影響。
 - 認領到設 `remain-on-exit on` 之間仍有極短空窗（一次 tmux 呼叫），Codex 恰好在這之間結束時 session 會整個消失，只能顯示臨時 pane 的輸出、結束碼不明。
 - 觀察期間 session 會短暫出現在清單（可能是已結束的 pane），失敗時立刻觸發快照把它拿掉。
 - 回滾：revert 即可，無資料殘留；`remain-on-exit` 只在觀察期內改動，期滿或失敗都已還原或刪除。

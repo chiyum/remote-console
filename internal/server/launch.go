@@ -45,7 +45,7 @@ type Launcher struct {
 	codexLocks sync.Map
 }
 
-// DefaultCodexSurvive 是正式服務使用的觀察時間；George 2026-11-29 同意「4 秒內就結束」視為沒開起來。
+// DefaultCodexSurvive 是正式服務使用的觀察時間；擁有者 2026-11-29 同意「4 秒內就結束」視為沒開起來。
 const DefaultCodexSurvive = 4 * time.Second
 
 // LaunchFailure 是「session 沒有開起來」的結構化錯誤：handler 回 422，前端在新開表單下方顯示最後畫面與結束碼。
@@ -340,16 +340,31 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 	return LaunchResult{}, helperFailure("aiuse 未在 15 秒內建立 codex session", "")
 }
 
-// surviveWatchPoll 是觀察期間查 pane 狀態的間隔。
-const surviveWatchPoll = 200 * time.Millisecond
+// surviveWatchPoll 是觀察期間查 pane 狀態的間隔；surviveProbeTimeout 是 ctx 已取消後收尾查詢的上限。
+const (
+	surviveWatchPoll    = 200 * time.Millisecond
+	surviveProbeTimeout = 2 * time.Second
+)
+
+// paneState 是觀察期間一次查詢的結果。
+type paneState int
+
+const (
+	paneAlive   paneState = iota // pane 還在跑
+	paneDead                     // pane 已結束（remain-on-exit 保留著）
+	paneGone                     // session 已不存在
+	paneUnknown                  // 這次查詢失敗，但 session 還在（暫時性錯誤，不能當成「被關閉」）
+)
 
 // beginSurviveWatch 對剛認領的 Codex session 設 remain-on-exit on，回傳「等到觀察期滿」的函式；CodexSurvive 為 0 時回 nil（不觀察）。
 //   - 目標一律用 session id（$N），不用名稱：名稱有前綴比對問題，id 在同一 tmux server 內唯一。
 //   - 觀察期從認領當下起算，所以實際上是「建立後至少 CodexSurvive」。
 //   - 期間 pane 結束：擷取最後畫面與結束碼，只刪這個 id，回 LaunchFailure。
 //   - session 整個不見（例如被 aiuse 清掉）：沒有畫面可擷取，退回 helper pane 的輸出，結束碼不明。
+//   - 查詢暫時失敗但 session 還在：不當成被關閉，繼續觀察（期滿照常認領）。
 //   - 撐過觀察期：把 remain-on-exit 設回 off（aiuse 原本的設定），之後結束即消失的既有行為不變。
-//   - ctx 取消（瀏覽器斷線）：仍以背景 context 還原 remain-on-exit，不留下「死了還掛著」的 session。
+//   - ctx 取消（瀏覽器斷線、服務關閉）：以背景 context 再查一次——已經死了就照提早結束處理（刪掉，否則
+//     remain-on-exit 設回 off 也不會回收已死的 pane，會留下殭屍 session；tmux 3.7c 實測），還活著才還原 off。
 func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helperID string) func() error {
 	if l.CodexSurvive <= 0 || !tmux.IsSessionID(s.ID) {
 		return nil
@@ -360,29 +375,70 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 	}
 	deadline := time.Now().Add(l.CodexSurvive)
 	restore := func() {
-		if _, err := l.Tmux.Run(context.Background(), "set-option", "-q", "-t", s.ID, "remain-on-exit", "off"); err != nil {
+		rc, cancel := context.WithTimeout(context.Background(), surviveProbeTimeout)
+		defer cancel()
+		if _, err := l.Tmux.Run(rc, "set-option", "-q", "-t", s.ID, "remain-on-exit", "off"); err != nil {
 			log.Printf("[launch] %s（%s）還原 remain-on-exit 失敗：%v", s.Name, s.ID, err)
 		}
 	}
+	probe := func(c context.Context) (paneState, string) {
+		out, err := l.Tmux.Run(c, "display-message", "-p", "-t", s.ID, "#{session_id}:#{pane_dead}:#{pane_dead_status}")
+		gotID, rest, _ := strings.Cut(strings.TrimSpace(out), ":")
+		if err == nil && gotID == s.ID {
+			if dead, status, _ := strings.Cut(rest, ":"); dead == "1" {
+				return paneDead, status
+			}
+			return paneAlive, ""
+		}
+		// 查詢失敗或 id 對不上：用背景 context 再以 has-session 區分「真的不在」與「這次查詢暫時失敗」。
+		hc, cancel := context.WithTimeout(context.Background(), surviveProbeTimeout)
+		defer cancel()
+		if _, herr := l.Tmux.Run(hc, "has-session", "-t", s.ID); herr != nil {
+			return paneGone, ""
+		}
+		return paneUnknown, ""
+	}
+	earlyExit := func(status string) error {
+		screen := l.lastScreen(s.ID)
+		if err := tmux.KillSessionChecked(context.Background(), l.Tmux, s.ID); err != nil {
+			log.Printf("[launch] 刪除提早結束的 %s（%s）失敗：%v", s.Name, s.ID, err)
+		}
+		log.Printf("[launch] %s 建立後 %s 內結束（exit %s），已刪除", s.Name, l.CodexSurvive, status)
+		return &LaunchFailure{Message: fmt.Sprintf("Codex session 建立後 %s 內就結束了", l.CodexSurvive), ExitCode: status, LastScreen: screen}
+	}
+	gone := func() error {
+		restore() // session 不在時是空操作；保險起見一律還原
+		return &LaunchFailure{Message: "Codex session 建立後立刻被關閉", LastScreen: l.lastScreen(helperID)}
+	}
+	cancelled := func() error {
+		pc, cancel := context.WithTimeout(context.Background(), surviveProbeTimeout)
+		defer cancel()
+		switch st, status := probe(pc); st {
+		case paneDead:
+			// 回 LaunchFailure 讓 handler 照常觸發快照，清單立刻拿掉它（回應本身已沒人收）。
+			return earlyExit(status)
+		case paneGone:
+			return gone()
+		}
+		restore()
+		return ctx.Err()
+	}
 	return func() error {
 		for {
-			out, err := l.Tmux.Run(ctx, "display-message", "-p", "-t", s.ID, "#{session_id}:#{pane_dead}:#{pane_dead_status}")
 			if ctx.Err() != nil {
-				restore()
-				return ctx.Err()
+				return cancelled()
 			}
-			gotID, rest, _ := strings.Cut(strings.TrimSpace(out), ":")
-			if err != nil || gotID != s.ID {
-				// display-message 對不存在的目標會報錯；id 對不上也當成不在（不對別的 session 下任何動作）。
-				return &LaunchFailure{Message: "Codex session 建立後立刻被關閉", LastScreen: l.lastScreen(helperID)}
+			st, status := probe(ctx)
+			if ctx.Err() != nil {
+				return cancelled()
 			}
-			if dead, status, _ := strings.Cut(rest, ":"); dead == "1" {
-				screen := l.lastScreen(s.ID)
-				if err := tmux.KillSessionChecked(context.Background(), l.Tmux, s.ID); err != nil {
-					log.Printf("[launch] 刪除提早結束的 %s（%s）失敗：%v", s.Name, s.ID, err)
-				}
-				log.Printf("[launch] %s 建立後 %s 內結束（exit %s），已刪除", s.Name, l.CodexSurvive, status)
-				return &LaunchFailure{Message: fmt.Sprintf("Codex session 建立後 %s 內就結束了", l.CodexSurvive), ExitCode: status, LastScreen: screen}
+			switch st {
+			case paneDead:
+				return earlyExit(status)
+			case paneGone:
+				return gone()
+			case paneUnknown:
+				log.Printf("[launch] 觀察 %s（%s）時查詢暫時失敗，session 仍在，繼續觀察", s.Name, s.ID)
 			}
 			if !time.Now().Before(deadline) {
 				restore()
@@ -390,8 +446,7 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 			}
 			select {
 			case <-ctx.Done():
-				restore()
-				return ctx.Err()
+				return cancelled()
 			case <-time.After(min(surviveWatchPoll, time.Until(deadline))):
 			}
 		}

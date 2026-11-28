@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/chiyum/remote-console/internal/tmux"
 )
 
 // surviveTmux 模擬「helper（$7）裡的 aiuse 建出 Codex session（$9）後就結束」，再模擬 $9 在觀察期間的命運：
@@ -29,8 +31,10 @@ type surviveTmux struct {
 	vanish     bool
 	screen     string
 	helperOut  string
-	polls      int
-	killed     bool
+	// flakyAt：第 flakyAt 次查 $9 時 display-message 暫時失敗（session 其實還活著）。
+	flakyAt int
+	polls   int
+	killed  bool
 }
 
 const surviveSessionName = "aiuse-codex-team-20261129T000000Z-abcdef"
@@ -64,6 +68,9 @@ func (f *surviveTmux) Run(_ context.Context, args ...string) (string, error) {
 		now := time.Now().Unix()
 		return fmt.Sprintf("$9\t%s\t%d\t%d\t0\tcodex-direct-v1\tteam\tcodex\t1\t1\t%s\n", surviveSessionName, now, now, tok), nil
 	case "has-session":
+		if target == "$9" && (f.vanish || f.killed) {
+			return "", fmt.Errorf("can't find session: %s", target)
+		}
 		return "", nil
 	case "display-message":
 		if target == "$7" {
@@ -73,6 +80,9 @@ func (f *surviveTmux) Run(_ context.Context, args ...string) (string, error) {
 			return "", fmt.Errorf("can't find session: %s", target)
 		}
 		f.polls++
+		if f.polls == f.flakyAt {
+			return "", fmt.Errorf("tmux display-message: signal: killed")
+		}
 		if f.deadAfter > 0 && f.polls >= f.deadAfter {
 			return "$9:1:" + f.deadStatus + "\n", nil
 		}
@@ -190,6 +200,46 @@ func TestLaunchCodexVanishedDuringWatch(t *testing.T) {
 	if contains(ft.killedTargets(), "$9") {
 		t.Fatal("已不存在的 session 不應再下 kill")
 	}
+}
+
+// 觀察期間某次查詢暫時失敗、session 其實還活著：不能回「被關閉」，期滿照常認領並還原 remain-on-exit。
+func TestLaunchCodexTransientProbeErrorStillClaims(t *testing.T) {
+	ft := &surviveTmux{withToken: true, flakyAt: 1}
+	l := newSurviveLauncher(t, ft, 500*time.Millisecond)
+	res, err := l.Launch(context.Background(), LaunchRequest{Tool: "codex", Profile: "team"})
+	if err != nil || res.Name != surviveSessionName {
+		t.Fatalf("查詢暫時失敗不應判成被關閉：%+v %v", res, err)
+	}
+	if got := ft.remainOnExit(); fmt.Sprint(got) != "[on off]" {
+		t.Fatalf("remain-on-exit 應還原 off：%v", got)
+	}
+	if contains(ft.killedTargets(), "$9") {
+		t.Fatal("活著的 session 不應被刪")
+	}
+}
+
+// 觀察期間 Codex 已死、瀏覽器剛好斷線：仍要照提早結束處理（刪掉），不能只把 remain-on-exit 設回 off 留下殭屍。
+func TestLaunchCodexCancelledAfterDeathKills(t *testing.T) {
+	ft := &surviveTmux{withToken: true, deadAfter: 1, deadStatus: "5", screen: "boom\n"}
+	l := newSurviveLauncher(t, ft, 5*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 認領前就已斷線：觀察的第一步就走取消路徑
+	watch := l.beginSurviveWatch(ctx, mustSession(t, ft), "$7")
+	err := watch()
+	var lf *LaunchFailure
+	if !errors.As(err, &lf) || lf.ExitCode != "5" || !contains(ft.killedTargets(), "$9") {
+		t.Fatalf("已死的 session 應被刪除並回 LaunchFailure：%#v %v %v", lf, err, ft.killedTargets())
+	}
+}
+
+func mustSession(t *testing.T, ft *surviveTmux) tmux.Session {
+	t.Helper()
+	ft.token = "abc"
+	ss, _ := tmux.ListSessions(context.Background(), ft)
+	if len(ss) != 1 {
+		t.Fatalf("假 tmux 應列出一個 session：%v", ss)
+	}
+	return ss[0]
 }
 
 // CodexSurvive=0（測試與舊行為）：完全不碰 remain-on-exit，認領即回。
