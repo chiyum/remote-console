@@ -183,9 +183,9 @@ TS_API_TOKEN=... scripts/tailscale-acl.sh --src you@example.com --ip 100.x.y.z -
 
 > **與 aiuse 的相依**（只有 aiuse 模式）：總覽、終端機、燈號、暱稱／封存只需要 tmux 與 Claude hooks。網頁「新開 session」中，Claude 由 dev-console 自建 tmux session 再在裡面跑 `aiuse claude <profile>`，任何版本的 aiuse 都可用；Codex 則交給 aiuse 自己建 tmux session，需要 aiuse 支援 `AIUSE_TMUX_NO_ATTACH` 與 `@aiuse_managed`／`@aiuse_ready` 標記。認領支援兩代協定（ADR 0008）：寫 `@aiuse_launch_token` 的新版，以及不寫 token、以 `codex-direct-v1` 或 `codex-v1` 標記的舊版。沒有這些功能的 aiuse 會在 15 秒後回報「aiuse 未建立 codex session」，其他功能不受影響。下方「逃生開關」中 aiuse 自動進 tmux 的各列，也只在 aiuse 有 tmux 功能時適用。
 
-- 總覽頁：`https://<本機>.<tailnet>.ts.net/`
-- 終端機：`https://<本機>.<tailnet>.ts.net/term/?arg=<tmux session 名稱>`（總覽頁卡片的「開終端機」）；底部有按鍵列，見下節
-- 新開 session：總覽頁「＋ 新開 session」→ 選 Claude／Codex（aiuse 模式再選 profile）→ 開始，會自動跳到終端機。目錄預設 `~`，「指定目錄」是收起的進階選項（接受 `~/...` 或絕對路徑，必須在 home 之下）。
+- 總覽頁：`https://<本機>.<tailnet>.ts.net/`（分頁、搜尋、需要我見下方「主頁」）
+- 終端機：`https://<本機>.<tailnet>.ts.net/term/?arg=<tmux session 名稱>`（點主頁的 session 列）；底部有按鍵列與「← 清單」，見「終端機按鍵列」
+- 新開 session：Session 分頁工具列的「＋」（桌機寫「＋ 新開 session」）→ 選 Claude／Codex（aiuse 模式再選 profile）→ 開始，會自動跳到終端機。目錄預設 `~`，「指定目錄」是收起的進階選項（接受 `~/...` 或絕對路徑，必須在 home 之下）。
   - 直接模式：session 名 `dc-claude-<UTC>-<hex>`／`dc-codex-<UTC>-<hex>`，標 `@dc_created=1`、不寫任何 `@aiuse_*` 標記（見「兩種模式」）。
   - Claude（aiuse 模式）：session 名 `aiuse-claude-<profile>-<UTC>-<hex>`，標記與 aiuse 自己開的相同，`aiuse sessions list` 看得到。
   - Codex（aiuse 模式，所有 profile，含日後新增）：在臨時 `dc-launch-<token>` session 裡跑 aiuse（帶 `AIUSE_TMUX_NO_ATTACH=<token>`，aiuse 只在名稱與 token 相符時才「建了不 attach」），由 aiuse 自己建 `aiuse-codex-<profile>-*` session，再認領它（ADR 0008）：
@@ -194,9 +194,29 @@ TS_API_TOKEN=... scripts/tailscale-acl.sh --src you@example.com --ip 100.x.y.z -
     - 不帶 token 的（舊版 aiuse）只在臨時 pane 裡的 aiuse 以 exit 0 結束後才接受，而且必須唯一；同時出現兩個以上就回錯誤，不猜。
     - 同一個 profile 的 Codex 新開會排隊一個一個做（不分大小寫），所以網頁同時開兩個同 profile 的 Codex，後一個的「建立前」一定已含前一個的 session，各自只認領到自己的。
     - 認領後等臨時 pane 裡的 aiuse 結束才刪掉臨時 session（臨時 pane 是 aiuse 的終端機，太早刪會用 SIGHUP 打斷還沒退出的 aiuse；不讓 dev-console 依賴「aiuse 標 ready 後沒有其他步驟」）。
+    - **認領後觀察 4 秒（ADR 0010）**：認領當下對該 session（以 `$N` 為目標）設 `remain-on-exit on`，每 200ms 查 `pane_dead`。4 秒內 Codex 就結束 → 擷取最後畫面（含捲回區，最後 80 列／8KB，去掉 tmux 的「Pane is dead」橫幅）與結束碼，只刪這個 session，回 422；網頁不導到終端機，在新開表單下方顯示「Codex · <profile> 沒有開起來」、結束碼與最後畫面原文（等寬、可捲、以 textContent 顯示，不會自動消失），清單也不會留下這個 session。撐過 4 秒 → `remain-on-exit` 設回 off（之後結束即消失的行為不變），照常導到終端機；所以新開 Codex 的回應會比以前慢約 4 秒。aiuse 自己失敗（臨時 pane 結束但沒有 ready 的 session、15 秒逾時）也用同一個格式，畫面是臨時 pane 裡 aiuse 印的錯誤。Claude 的新開流程不變（建立後 0.7 秒確認沒立即結束）。
+    - 回應：成功 201 `{name, termUrl, dir}`；沒開起來 422 `{"error":"一句話原因","exitCode":2,"lastScreen":"最後畫面原文"}`（`exitCode` 取不到時是 `null`）；輸入不合法 400、其他 500 `{error}`。
   - profile 選單即 `~/.ai-profiles/{claude,codex}/` 底下名稱合法（英數、底線、連字號，首字不可是 `-`）的目錄，`--help`、`shared` 不列；新增目錄重整頁面就出現，不必改程式或重啟。
 - Mac 本機接手：`tmux attach -t <名稱>` 或 `aiuse sessions attach <名稱>`。
 - 另一台 Mac：`ssh <使用者>@<本機 tailnet IP> -t tmux attach -t <名稱>`（App 版 Tailscale 不能當 SSH server，走 macOS 內建 sshd；系統設定 → 一般 → 共享 → 遠端登入 要開）。
+
+### 主頁（分頁、精簡列、就地更新，ADR 0010）
+
+- **三個分頁**：頂列 `Session`｜`任務`｜`系統`，目前分頁記在網址 `#sessions`／`#tasks`／`#system`（重新整理留在原分頁）。不在 Session 分頁時，Session 分頁旁的紅色數字是「等你處理」的數量；任務分頁的紅色數字是 `awaiting_user` 任務數；系統分頁有紅點表示快照有錯誤或終端機服務異常。頂列右側：即時連線正常時只有一個綠點，重連中／未配對才顯示文字膠囊；終端機服務只在 fd 偏高或異常時出現膠囊，點了到系統分頁看原因。
+- **Session 分頁**：上方固定工具列（捲動時不消失）——
+  - 搜尋框：比對暱稱、tmux 原名、profile、工作目錄（含主標題的短名），不分大小寫；不符合的列只隱藏。
+  - 「N 等你・M 未知」切換鈕：按下後只列「等你處理」（等你允許、問你問題，等最久的在上）與「狀態未知」兩組，各有小標與數量；和搜尋同時開時取交集。
+  - 「＋」：開／關新開表單（表單在工具列下方）。
+- **精簡列**：每個 session 一列，收合時只有狀態徽章、主標題、相對時間（最近活動）、工具／profile 與一行摘要；手機上約 64px，等你處理的列有紅／橙色帶，問題文字最多兩行（約 82px）。整列點下去開終端機；唯讀列（不在 tmux）與名稱不合法的列不可點。
+  - 主標題：有暱稱用暱稱；沒有暱稱的 Claude／Codex 用短名「profile · 月/日 時:分」（建立時間，非今年加年份；直接模式用工具名），同一畫面撞名時兩列都補上完整名稱最後 4 碼；唯讀列是「profile · tty」；一般 shell 用完整 tmux 名稱。
+  - 狀態徽章：沿用 hook 燈號（等你允許／問你問題／工作中／做完／等你輸入／已結束，顏色不變）。沒有燈號的 Claude 或 Codex（Codex 沒有 hooks、Claude 剛開 hook 還沒到）標虛線「未知」並計入 M；唯讀列沒有燈號時標虛線橙色「唯讀」，有燈號時另在第二行前面標「唯讀」；一般 shell 不標。
+  - 摘要：先用目前狀態訊息（hook 的 message），沒有才用最後一段回覆的第一個非空行，兩者都沒有就留空（唯讀列改顯示工作目錄）。
+- **詳情**（列右側的 ⌄）：完整 session 名稱、指令與路徑（唯讀列是 PID · tty · 目錄）、連線數、token 明細；摘要是狀態訊息時另顯示最後回覆全文；唯讀列附原本的接手說明。動作：「改暱稱」（同一個 prompt）、「複製接手指令」（有接手指令時）、「封存」（同一個確認框）。
+- **更新不跳動**：SSE 與每 15 秒的更新依卡片 id 就地更新——沒變的列是同一個 DOM 節點，焦點、搜尋框內容、展開的詳情、捲動位置都保留；15 秒計時只重算相對時間。列的排序只看不常變的鍵（等你處理組依狀態更新時間由舊到新，其餘依建立時間由新到舊），working 的 session 不會因為一直在動而換位；手指按著清單、按完 1.5 秒內、焦點在清單裡或有詳情展開時，既有的列不移動（只更新內容，新出現的列照常插入），之後才一次移到正確位置。在清單中段時，上方有列插入、移除或移動會自動補償捲動，眼前的列不跳。新進「等你處理」的列閃一次淡色底（減少動態效果時不閃）。
+- **返回清單**：點列進終端機前，主頁把目前分頁與捲動位置記在 sessionStorage（30 分鐘內有效）；從終端機的「← 清單」回來時回到原分頁，原本那一列回到原本在畫面上的位置（該列已不在就回到原捲動高度）。
+- **任務分頁**：進行中、等你決定、等下一批與 14 天內更新的任務；其餘收在最下方「較舊／已完成」。同樣就地更新。
+- **系統分頁**：即時連線狀態與最後快照時間、終端機服務完整狀態（pid、自動重啟門檻、連線數）、資料錯誤（有才顯示）、此裝置身分與加一台裝置的 `dev-console pair` 指令、看門狗、已封存。
+- 不引入任何框架或建置步驟：仍是 `web/static` 的原生 HTML／CSS／JS，由 Go embed。
 
 ### 終端機按鍵列（手機操作 Claude 選單，ADR 0005）
 
@@ -204,6 +224,7 @@ TS_API_TOKEN=... scripts/tailscale-acl.sh --src you@example.com --ip 100.x.y.z -
 
 - **手機用法**：權限框出現時點 `↓`／`↑` 移動、`Enter` 確認，或直接點選項編號 `1`～`4`；`Esc` 取消；`⇧Tab` 切換 Claude 模式。`Ctrl+C` 會先跳確認框，取消就不送。
 - **顯示**：觸控裝置（`pointer: coarse`）預設展開，桌機預設收起，右下角「⌨ 按鍵」展開、列尾「收起」收起；展開狀態存在 localStorage（觸控與桌機分開記，存不了就用預設）。
+- **← 清單（ADR 0010）**：展開時是按鍵列的第一顆，收起時與「⌨ 按鍵」並排在右下角；是連結（`/#sessions`），不用瀏覽器上一頁，所以從新開表單直接進來的終端機也回得去。主頁會回到原本的分頁與捲動位置。
 - **不會彈出手機鍵盤**：按鈕不取得焦點，點之前若焦點在 xterm 的輸入框會先移開（正在用手機鍵盤打字時點按鍵列，鍵盤會收起）。
 - **不遮畫面**：展開時終端機區縮成「視窗高 − 按鍵列高」再重新 fit，xterm 列數變少、tmux 視窗跟著變小，最底一行不被蓋住。ttyd 頁沒有 viewport meta，手機上以約 980px 寬排版再縮小，按鍵依縮放倍率放大到手指點得到的大小（沒有改 viewport，終端機欄數與以前相同）。
 - **順序**：連點時前端排隊，前一個請求結束才送下一個，順序與次數不變（捲動鍵與手指滑動也排在同一條佇列）。
@@ -225,17 +246,17 @@ TS_API_TOKEN=... scripts/tailscale-acl.sh --src you@example.com --ip 100.x.y.z -
 
 ### 暱稱與封存（ADR 0004）
 
-- **暱稱**：卡片標題旁的 ✎。有暱稱時暱稱是主標題、tmux 名稱縮成小字；留空＝清除。最多 40 字，前後空白去掉，控制字元與格式字元（換行、ESC、U+202E 等）會被拿掉，結尾不可是 `;`（tmux 以 argv 執行時會把結尾分號當指令分隔）。前端一律以 textContent 顯示。
+- **暱稱**：列的詳情裡「改暱稱」。有暱稱時暱稱是主標題，tmux 名稱在詳情的「名稱」；留空＝清除。最多 40 字，前後空白去掉，控制字元與格式字元（換行、ESC、U+202E 等）會被拿掉，結尾不可是 `;`（tmux 以 argv 執行時會把結尾分號當指令分隔）。前端一律以 textContent 顯示。
 - **key**：Claude 已知 session id 時暱稱只存 `claude:<session id>`（tmux 卡片取 hook 的 session id，還沒有 hook 時讀 `<profile>/sessions/<pid>.json`），用接手指令 `--resume` 重開後自動帶回；同一個 tmux 裡 `/resume` 切到別段對話，顯示的是那段對話自己的暱稱。session id 還不知道時存在 `tmux:<名稱>`，之後第一次對上 session id 且該對話沒有暱稱紀錄時搬過去一次（搬完刪掉）。Codex 與普通 shell 以 tmux 名稱存，Codex 重開不會帶回。
 - **寫檔**：先寫好新檔（tmp＋rename）才換掉記憶體裡的表；寫檔失敗時 API 回 500，畫面與檔案都維持原狀。
 - **iTerm2 tab 標題**：有暱稱的 tmux session 會被設 session 層 `set-titles on`、`set-titles-string '#{@dc_nickname}'` 與 `@dc_nickname`，attach 中的 iTerm2 tab 約 1 秒內變成「暱稱 (tmux)」（括號是 iTerm2 自己加的工作名稱）；暱稱裡的 `#(...)`／`#{...}` 不會被 tmux 展開。清空時先送空標題（iTerm2 回到預設名稱，例如 `tmux`），下一輪再 unset 回全域預設。沒設過暱稱的 session 完全不動，`~/.tmux.conf` 也不動。`--resume` 回來被認出有暱稱時會補設。
-- **封存**：卡片的「封存」，確認後：
+- **封存**：列的詳情裡「封存」，確認後：
   - aiuse 開的 tmux session（有 `@aiuse_managed` 與 profile）：結束 tmux session，可用已封存區的接手指令找回（Claude `aiuse claude <profile> --resume <session id>`；session id 未知時 `--resume` 讓 Claude 列清單；Codex `aiuse codex <profile> resume`）。
   - 普通 shell 等其他 tmux session（含 `rc-<名稱>`，rc-keeper 會自己重建）：結束 session，**無法找回**。
   - 不在 tmux 的唯讀卡片：只隱藏，不結束程序（dev-console 不會對該 pid 送任何訊號）；程序結束後紀錄仍留在已封存區。已封存區標「只隱藏（程序仍在執行）」，程序結束後改標「程序已結束」（每輪快照即時判定，程序表查詢失敗時維持前者）。
   - **隱藏規則**：只有唯讀卡片會因封存而隱藏（同一個程序還活著時）。tmux 卡片封存時已被結束，封存紀錄（key `tmux:<名稱>@<封存時間>`）只是已封存區的歷史；之後同名新開的 session 照常顯示，同名 session 可以封存很多次、各自一筆。
   - **自動移除（A10）**：同一個 Claude session id 以新的活著的卡片重新出現（任何 tmux 卡片，或 pid 不同於封存時的唯讀卡片）時，該封存紀錄自動移除。封存時那個程序本身還活著、或同名 tmux session 還沒被結束完，都不算重開。Codex 沒有 session id，不適用。
-- **已封存（N）**：總覽頁最下方，預設收起。每筆有暱稱、工具、profile、工作目錄、封存時間、接手指令（「複製」）與「取消封存」。取消封存只移除紀錄，不會重開 session。
+- **已封存（N）**：系統分頁最下方。每筆有暱稱、工具、profile、工作目錄、封存時間、接手指令（「複製」）與「取消封存」。取消封存只移除紀錄，不會重開 session。
 
 | API | body | 說明 |
 |---|---|---|
@@ -247,7 +268,7 @@ TS_API_TOKEN=... scripts/tailscale-acl.sh --src you@example.com --ip 100.x.y.z -
 
 ### 不在 tmux 的既有 session（唯讀卡片，ADR 0003）
 
-已在 iTerm 等終端機直接跑、沒有進 tmux 的 aiuse Claude／Codex 互動 session，程序沒辦法搬進 tmux，總覽頁以虛線框的唯讀卡片顯示：profile、工具、tty、PID、啟動時間、工作目錄（Claude），標「不在 tmux（只能看，不能從網頁操作）」，附接手方式（在原終端機結束後 `aiuse claude <p> --resume <session id>`／`aiuse codex <p> resume`，重開就會進 tmux；指令由後端 `resumeCommand` 組，與封存紀錄共用）。沒有「開終端機」按鈕，可改暱稱、可封存（只隱藏）。
+已在 iTerm 等終端機直接跑、沒有進 tmux 的 aiuse Claude／Codex 互動 session，程序沒辦法搬進 tmux，主頁以唯讀列顯示（虛線「唯讀」徽章；主標題「profile · tty」，摘要是工作目錄），詳情裡有 tty、PID、啟動時間、工作目錄，標「不在 tmux（只能看，不能從網頁操作）」，附接手方式（在原終端機結束後 `aiuse claude <p> --resume <session id>`／`aiuse codex <p> resume`，重開就會進 tmux；指令由後端 `resumeCommand` 組，與封存紀錄共用）。列不可點（不會開終端機），可改暱稱、可封存（只隱藏）。
 
 - 判定（寧可不顯示也不誤標）：程序是自己的、有 tty、tty 不屬於任何 tmux pane（`#{pane_tty}`）、祖先不是另一個候選（session 內 shell 工具跑的子程序不重複列）。Claude 要同時有 `~/.ai-profiles/claude/<p>/sessions/<pid>.json`（`kind=interactive`、pid 與啟動時間對得上 ps，防 pid 重用）且程序的 `CLAUDE_CONFIG_DIR` 正好是該 profile 目錄；Codex 要 `CODEX_HOME` 正好是 `~/.ai-profiles/codex/<p>`（目錄存在、名稱合法）且 argv 是互動 TUI（exec、app-server 等子命令不列）。判定不出 profile 就不顯示。
 - 資安：`ps -E` 只對候選程序執行，只抽 `CLAUDE_CONFIG_DIR`／`CODEX_HOME` 兩個 key，原始輸出不保存；快取只存「pid＋啟動時間 → profile」，程序結束即清。API 只回 profile、tool、tty、pid、啟動時間、cwd、Claude session id。
@@ -325,7 +346,7 @@ jq -s '[.[] | select(.type=="assistant" and (.isSidechain|not))]
 
   例：QA 測自動恢復 `DC_TTYD_FD_RESTART=10 DC_TTYD_WATCH_INTERVAL=10s ./install.sh`，測完 `./install.sh` 還原。
 - **終端機頁提示與退避**：ttyd 以 `-t disableReconnect=true` 關掉它前端「斷線立刻重連、沒有退避」的行為，改由注入的 `termguard.js`（同步 script，早於 ttyd 自己的 script）處理：終端機 WebSocket 不正常關閉時查 `GET /api/term/health`，服務異常就在頁面頂端顯示紅色「終端機服務異常：<原因>」並依 1、2、4、8、15、30 秒（之後固定 30 秒）退避再查，只查健康 API、不打 `/term/ws`；恢復後自動重新載入頁面接回。每次重新載入也計一次失敗，連上的連線撐過 15 秒才把退避歸零（記在 sessionStorage，連線一直被立刻關掉也不會變成重載風暴）。tmux session 正常結束（WebSocket code 1000）維持 ttyd 原本的「Press ⏎ to Reconnect」，不自動重連。ttyd 連不上時直接開 `/term/?arg=` 會拿到 503 替代頁（同樣的提示與自動恢復）。
-- **健康狀態**：`scripts/check.sh ttyd`（只看 ttyd）或 `scripts/check.sh`（最後一列）印 `ttyd：OK（pid P，fd N／上限 L，自動重啟門檻 M）`，異常時印原因且結束碼 1；總覽頁標題列有「終端機 OK（fd N／L）」標籤，每 30 秒更新，異常時標紅。異常（`ok=false`）只有：ttyd 沒在執行、socket 沒回應、無法讀取 fd 數、fd 逼近上限（剩不到 5%）、重啟中。fd 超過自動重啟門檻但終端機仍可用時是**警告**：`ok=true`＋`warning`，check.sh 結束碼 0 並附「注意：…」，總覽頁標橘，終端機頁不顯示異常提示。API：`GET /api/term/health`（需身分）回 `{ok, reason, warning, pid, fds, limit, threshold, activeConns, restarting, checkedAt}`。
+- **健康狀態**：`scripts/check.sh ttyd`（只看 ttyd）或 `scripts/check.sh`（最後一列）印 `ttyd：OK（pid P，fd N／上限 L，自動重啟門檻 M）`，異常時印原因且結束碼 1；系統分頁有完整狀態「終端機 OK（fd N／L）」，每 30 秒更新；異常時頂列出現紅色「終端機服務異常」膠囊。異常（`ok=false`）只有：ttyd 沒在執行、socket 沒回應、無法讀取 fd 數、fd 逼近上限（剩不到 5%）、重啟中。fd 超過自動重啟門檻但終端機仍可用時是**警告**：`ok=true`＋`warning`，check.sh 結束碼 0 並附「注意：…」，頂列出現橘色「終端機 fd 偏高」膠囊，終端機頁不顯示異常提示。API：`GET /api/term/health`（需身分）回 `{ok, reason, warning, pid, fds, limit, threshold, activeConns, restarting, checkedAt}`。
 - **log 節流**：反代連不上 ttyd 的 `[term] ttyd 連線失敗`、健康檢查 `[ttyd] 讀不到 fd 數` 同類 30 秒只記一次，下一次記錄時附「前 30s 內另有 N 次」。
 
 ### 任務與看門狗

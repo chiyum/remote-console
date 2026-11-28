@@ -82,7 +82,7 @@ func TestSurviveWatchRealTmuxEarlyExit(t *testing.T) {
 	watch := l.beginSurviveWatch(context.Background(), s, other.ID)
 	err := watch()
 	var lf *LaunchFailure
-	if !errors.As(err, &lf) || lf.ExitCode != "3" || !strings.Contains(lf.LastScreen, "boom: 登入失效") {
+	if !errors.As(err, &lf) || lf.ExitCode != "3" || !strings.Contains(lf.LastScreen, "boom: 登入失效") || strings.Contains(lf.LastScreen, "Pane is dead") {
 		t.Fatalf("應取到畫面與結束碼：%#v %v", lf, err)
 	}
 	if tmux.HasSession(context.Background(), r, "codexlike") {
@@ -104,5 +104,27 @@ func TestSurviveWatchRealTmuxSurvives(t *testing.T) {
 	out, err := r.Run(context.Background(), "show-options", "-w", "-v", "-t", s.ID, "remain-on-exit")
 	if err != nil || strings.TrimSpace(out) != "off" {
 		t.Fatalf("remain-on-exit 應還原成 off：%q %v", out, err)
+	}
+}
+
+// 真 tmux：remain-on-exit 的 pane 結束後，只抓可見畫面會只剩「Pane is dead」橫幅（tmux 3.7c 實測），
+// 程式印的訊息在捲回區；lastScreen 要抓得到訊息、且去掉橫幅。helper（aiuse）失敗時的錯誤畫面也靠它。
+func TestLastScreenRealTmuxIncludesHistoryWithoutBanner(t *testing.T) {
+	r := newIsoSurviveTmux(t)
+	ctx := context.Background()
+	id, err := tmux.NewSession(ctx, r, tmux.NewSessionSpec{Name: "helperlike", Dir: t.TempDir(),
+		Argv: []string{"sh", "-c", "sleep 0.3; echo '錯誤：驗證失敗'; exit 1"}, Options: map[string]string{"remain-on-exit": "on"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 30; i++ {
+		if out, _ := r.Run(ctx, "display-message", "-p", "-t", id, "#{pane_dead}"); strings.TrimSpace(out) == "1" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	got := (&Launcher{Tmux: r}).lastScreen(id)
+	if got != "錯誤：驗證失敗" {
+		t.Fatalf("應只剩程式輸出：%q（可見畫面：%q）", got, tmux.CapturePane(ctx, r, id))
 	}
 }

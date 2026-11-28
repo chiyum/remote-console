@@ -177,6 +177,10 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request, id Identit
 	if err != nil {
 		log.Printf("[launch] %s 拒絕/失敗 %+v：%v", id.Login, req, err)
 		code, body := launchErrorResponse(err)
+		if code == http.StatusUnprocessableEntity {
+			// 提早結束的 session 已被刪掉：立刻重算快照，清單不必等下一輪輪詢才把它拿掉。
+			s.Collector.Trigger()
+		}
 		writeJSON(w, code, body)
 		return
 	}

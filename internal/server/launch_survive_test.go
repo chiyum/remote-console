@@ -128,7 +128,7 @@ func newSurviveLauncher(t *testing.T, ft *surviveTmux, wait time.Duration) *Laun
 func TestLaunchCodexEarlyExitReturnsScreenAndExitCode(t *testing.T) {
 	for _, withToken := range []bool{true, false} {
 		t.Run(fmt.Sprintf("token=%v", withToken), func(t *testing.T) {
-			ft := &surviveTmux{withToken: withToken, deadAfter: 2, deadStatus: "1", screen: "Error: 登入已失效\n請重新登入   \n\n\n"}
+			ft := &surviveTmux{withToken: withToken, deadAfter: 2, deadStatus: "1", screen: "Error: 登入已失效\n請重新登入   \n\n\nPane is dead (status 1, Sun Nov 29 01:02:13 2026)\n"}
 			l := newSurviveLauncher(t, ft, 3*time.Second)
 			res, err := l.Launch(context.Background(), LaunchRequest{Tool: "codex", Profile: "team"})
 			var lf *LaunchFailure
@@ -264,6 +264,12 @@ func TestTailScreenLimits(t *testing.T) {
 	lines := strings.Split(got, "\n")
 	if len(lines) != maxLastScreenLines || lines[len(lines)-1] != "第199列" || lines[0] != "第120列" {
 		t.Fatalf("列數或內容不符：%d 列，首 %q 末 %q", len(lines), lines[0], lines[len(lines)-1])
+	}
+	if got := stripDeadBanner("err\n\n\nPane is dead (status 2, Sun Nov 29 01:02:13 2026)\n"); got != "err\n\n" {
+		t.Fatalf("應去掉 tmux 橫幅：%q", got)
+	}
+	if got := stripDeadBanner("Pane is dead is my output\n"); got != "Pane is dead is my output" {
+		t.Fatalf("不是 tmux 橫幅格式就不該刪：%q", got)
 	}
 	long := tailScreen(strings.Repeat("中", 5000))
 	if len(long) > maxLastScreenBytes || !utf8.ValidString(long) {

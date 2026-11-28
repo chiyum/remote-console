@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -310,7 +311,7 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 	}
 	// helperFailure 把 aiuse 自己失敗的情況也轉成結構化錯誤：helper pane 的輸出就是 aiuse 印的錯誤訊息。
 	helperFailure := func(msg, status string) error {
-		return &LaunchFailure{Message: msg, ExitCode: status, LastScreen: tailScreen(tmux.CapturePane(ctx, l.Tmux, id))}
+		return &LaunchFailure{Message: msg, ExitCode: status, LastScreen: l.lastScreen(id)}
 	}
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -373,7 +374,7 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 			gotID, rest, _ := strings.Cut(strings.TrimSpace(out), ":")
 			if err != nil || gotID != s.ID {
 				// display-message 對不存在的目標會報錯；id 對不上也當成不在（不對別的 session 下任何動作）。
-				return &LaunchFailure{Message: "Codex session 建立後立刻被關閉", LastScreen: tailScreen(tmux.CapturePane(context.Background(), l.Tmux, helperID))}
+				return &LaunchFailure{Message: "Codex session 建立後立刻被關閉", LastScreen: l.lastScreen(helperID)}
 			}
 			if dead, status, _ := strings.Cut(rest, ":"); dead == "1" {
 				screen := l.lastScreen(s.ID)
@@ -397,11 +398,24 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 	}
 }
 
-// lastScreen 取死掉 pane 的最後畫面（含捲回區最後 maxLastScreenLines 列；-J 把被折行的長行接回）。
+// lastScreen 取 pane 的最後畫面（含捲回區最後 maxLastScreenLines 列；-J 把被折行的長行接回），並去掉 tmux 的「Pane is dead」橫幅。
+// 一定要含捲回區：tmux 3.7c 實測 remain-on-exit 的 pane 結束後，只抓可見畫面會只剩橫幅，程式印的錯誤訊息在捲回區裡。
 // 用背景 context：瀏覽器剛好斷線時仍要擷取並刪掉這個 session。
 func (l *Launcher) lastScreen(id string) string {
 	out, _ := l.Tmux.Run(context.Background(), "capture-pane", "-p", "-J", "-S", fmt.Sprintf("-%d", maxLastScreenLines), "-t", id)
-	return tailScreen(out)
+	return tailScreen(stripDeadBanner(out))
+}
+
+// paneDeadBannerRe 是 tmux remain-on-exit 在死掉的 pane 最底下加的一行（例：Pane is dead (status 2, Sun Nov 29 01:02:13 2026)）。
+var paneDeadBannerRe = regexp.MustCompile(`^Pane is dead( \(.*\))?$`)
+
+// stripDeadBanner 去掉最後一個非空行的 tmux 橫幅：結束碼另外顯示，橫幅只會擠掉真正的錯誤訊息。
+func stripDeadBanner(s string) string {
+	lines := strings.Split(strings.TrimRight(s, " \t\r\n"), "\n")
+	if n := len(lines); n > 0 && paneDeadBannerRe.MatchString(strings.TrimSpace(lines[n-1])) {
+		lines = lines[:n-1]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // helperDead 回報 helper pane 是否已結束與其 exit status；查不到 pane 視為未結束（交給逾時處理）。
