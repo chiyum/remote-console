@@ -10,10 +10,18 @@
 </head>
 <body>
   <header class="top">
-    <h1>dev-console</h1>
-    <span id="conn" class="conn conn-wait" title="即時連線狀態">連線中…</span>
-    <span id="ttyd" class="conn conn-wait" title="終端機服務（ttyd）狀態" hidden></span>
-    <span id="who" class="muted"></span>
+    <div class="top-in">
+      <h1 class="brand">dev-console</h1>
+      <nav class="tabs" role="tablist" aria-label="主頁分頁" id="tabs">
+        <button type="button" class="tab" role="tab" id="tabbtn-sessions" data-tab="sessions" aria-controls="tab-sessions" aria-selected="true">Session<span class="tab-n" id="tabn-sessions" hidden></span></button>
+        <button type="button" class="tab" role="tab" id="tabbtn-tasks" data-tab="tasks" aria-controls="tab-tasks" aria-selected="false" tabindex="-1">任務<span class="tab-n" id="tabn-tasks" hidden></span></button>
+        <button type="button" class="tab" role="tab" id="tabbtn-system" data-tab="system" aria-controls="tab-system" aria-selected="false" tabindex="-1">系統<span class="tab-dot" id="tabn-system" hidden></span></button>
+      </nav>
+      <div class="top-status">
+        <span id="conn" class="conn conn-wait">連線中…</span>
+        <button type="button" id="ttyd" class="conn conn-wait" hidden></button>
+      </div>
+    </div>
   </header>
 
   <main>
@@ -28,55 +36,92 @@
     </section>
 
     <div id="app-body">
-    <section class="panel" id="launch-panel">
-      <button id="launch-toggle" class="primary" type="button" aria-expanded="false" aria-controls="launch-form">＋ 新開 session</button>
-      <form id="launch-form" hidden>
-        <fieldset class="row">
-          <legend>工具</legend>
-          <label><input type="radio" name="tool" value="claude" checked> Claude</label>
-          <label><input type="radio" name="tool" value="codex"> Codex</label>
-        </fieldset>
-        <label class="row" id="profile-row">Profile
-          <select name="profile" id="profile-select" required></select>
-        </label>
-        <details id="dir-details">
-          <summary>指定目錄（進階，預設 ~）</summary>
-          <input name="dir" id="dir-input" placeholder="~/Documents/GitHub/..." autocomplete="off" autocapitalize="off" spellcheck="false">
-        </details>
-        <div class="row">
-          <button type="submit" class="primary" id="launch-submit">開始</button>
-          <span id="launch-msg" class="err" role="alert"></span>
+      <section id="tab-sessions" role="tabpanel" aria-labelledby="tabbtn-sessions">
+        <div class="stool" id="stool">
+          <label class="sr-only" for="q">搜尋 session</label>
+          <div class="sfield">
+            <input type="search" id="q" placeholder="暱稱、名稱、profile、路徑" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+            <button type="button" class="sfield-clear" id="q-clear" aria-label="清除搜尋" hidden>×</button>
+          </div>
+          <button type="button" id="need-me" aria-pressed="false"><b class="nm-n">— 等你</b>・<span class="nm-m">— 未知</span></button>
+          <button type="button" id="launch-toggle" class="primary" aria-expanded="false" aria-controls="launch-panel" aria-label="新開 session"><span class="lt-short" aria-hidden="true">＋</span><span class="lt-long">＋ 新開 session</span></button>
         </div>
-      </form>
-    </section>
 
-    <section>
-      <h2>Session <span id="session-count" class="muted"></span></h2>
-      <div id="sessions" class="cards"></div>
-    </section>
+        <section class="panel" id="launch-panel" hidden>
+          <form id="launch-form">
+            <fieldset class="row">
+              <legend>工具</legend>
+              <label><input type="radio" name="tool" value="claude" checked> Claude</label>
+              <label><input type="radio" name="tool" value="codex"> Codex</label>
+            </fieldset>
+            <label class="row" id="profile-row">Profile
+              <select name="profile" id="profile-select" required></select>
+            </label>
+            <details id="dir-details">
+              <summary>指定目錄（進階，預設 ~）</summary>
+              <input name="dir" id="dir-input" placeholder="~/Documents/GitHub/..." autocomplete="off" autocapitalize="off" spellcheck="false">
+            </details>
+            <div class="row">
+              <button type="submit" class="primary" id="launch-submit">開始</button>
+              <span id="launch-msg" class="err" role="alert"></span>
+            </div>
+          </form>
+          <div id="launch-result" class="exit" role="status" hidden>
+            <div class="exit-head">
+              <span class="light light-ended">已結束</span>
+              <strong class="exit-title" id="exit-title" tabindex="-1"></strong>
+              <span class="exit-code muted small" id="exit-code"></span>
+              <button type="button" class="exit-close" id="exit-close" aria-label="關閉結果">×</button>
+            </div>
+            <pre class="exit-screen" id="exit-screen" tabindex="0"></pre>
+          </div>
+        </section>
 
-    <div id="errors" class="panel err small" role="alert" hidden></div>
+        <div id="slist-wrap">
+          <h3 class="sgroup-h" id="sg-alert" hidden>等你處理<span class="sgroup-n" id="sg-alert-n"></span></h3>
+          <ul class="slist" id="sl-alert" hidden></ul>
+          <h3 class="sgroup-h" id="sg-unknown" hidden>狀態未知<span class="sgroup-n" id="sg-unknown-n"></span></h3>
+          <ul class="slist" id="sl-rest"></ul>
+          <div class="sempty panel" id="sempty" hidden></div>
+        </div>
+      </section>
 
-    <section>
-      <h2>任務 <span id="task-count" class="muted"></span></h2>
-      <div id="tasks" class="tasks"></div>
-      <details id="tasks-old-wrap" class="tasks-old">
-        <summary id="tasks-old-summary">較舊／已完成</summary>
-        <div id="tasks-old" class="tasks"></div>
-      </details>
-    </section>
+      <section id="tab-tasks" role="tabpanel" aria-labelledby="tabbtn-tasks" hidden>
+        <h2 class="sr-only">任務</h2>
+        <div id="tasks" class="tasks"></div>
+        <details id="tasks-old-wrap" class="tasks-old" hidden>
+          <summary id="tasks-old-summary">較舊／已完成</summary>
+          <div id="tasks-old" class="tasks"></div>
+        </details>
+      </section>
 
-    <section>
-      <h2>看門狗</h2>
-      <div id="watchdog" class="panel mono"></div>
-    </section>
-    <section>
-      <details id="archived-wrap" class="tasks-old">
-        <summary id="archived-summary">已封存（0）</summary>
+      <section id="tab-system" role="tabpanel" aria-labelledby="tabbtn-system" hidden>
+        <h2>連線</h2>
+        <div class="panel">
+          <dl class="sdl">
+            <dt>即時更新</dt><dd><span id="sys-conn"></span></dd>
+            <dt>最後快照</dt><dd id="generated">—</dd>
+          </dl>
+        </div>
+        <h2>終端機服務</h2>
+        <div class="panel">
+          <div id="sys-ttyd">—</div>
+          <dl class="sdl" id="sys-ttyd-dl"></dl>
+        </div>
+        <div id="errors-wrap" hidden>
+          <h2>資料錯誤</h2>
+          <div id="errors" class="panel err small" role="alert"></div>
+        </div>
+        <h2>此裝置</h2>
+        <div class="panel">
+          <div id="who" class="muted"></div>
+          <p class="small muted">加一台裝置：<code class="mono">~/.local/share/dev-console/bin/dev-console pair</code></p>
+        </div>
+        <h2>看門狗</h2>
+        <div id="watchdog" class="panel mono"></div>
+        <h2 id="archived-summary">已封存（0）</h2>
         <div id="archived" class="tasks"></div>
-      </details>
-    </section>
-    <p class="muted small" id="generated"></p>
+      </section>
     </div>
   </main>
   <script src="/app.js"></script>

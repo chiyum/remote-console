@@ -25,7 +25,9 @@ html.dc-kb-open #terminal-container {
   height: calc(100% - var(--dc-kb-h, 0px)) !important;
 }
 #dc-keybar button,
-#dc-keybar-toggle {
+#dc-keybar .dc-kb-back,
+#dc-dock button,
+#dc-dock .dc-kb-back {
   font: inherit;
   color: #e6edf3;
   background: #2d333b;
@@ -48,7 +50,24 @@ html.dc-kb-open #terminal-container {
   flex-wrap: nowrap;
   gap: 0.35em;
 }
-#dc-keybar button:active {
+/* 「← 清單」：連結做成與按鍵同款的按鈕外觀；次要色與「收起」相同，不用危險色。 */
+#dc-keybar .dc-kb-back,
+#dc-dock .dc-kb-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #9da7b3;
+  text-decoration: none;
+  white-space: nowrap;
+  -webkit-touch-callout: default;
+}
+#dc-keybar .dc-kb-back {
+  flex: 0 0 auto;
+  min-height: 2.6em;
+  padding: 0 0.7em;
+}
+#dc-keybar button:active,
+#dc-keybar .dc-kb-back:active {
   background: #3b4450;
 }
 #dc-keybar .dc-kb-danger {
@@ -67,18 +86,31 @@ html.dc-kb-open #terminal-container {
 #dc-keybar.dc-kb-has-msg #dc-kb-msg {
   display: block;
 }
-#dc-keybar-toggle {
+/* 收起時的 dock：返回清單＋展開按鍵並排在右下角（原本 toggle 的位置）。透明度 0.7：返回入口必須看得到（A7）。 */
+#dc-dock {
   position: fixed;
   right: 0.4em;
-  bottom: 0.4em;
+  bottom: calc(0.4em + env(safe-area-inset-bottom, 0px));
   z-index: 1000;
-  padding: 0.3em 0.6em;
-  opacity: 0.55;
+  display: flex;
+  gap: 0.35em;
+  opacity: 0.7;
+  font: 600 15px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
 }
-#dc-keybar-toggle:hover {
+#dc-dock button,
+#dc-dock .dc-kb-back {
+  padding: 0.3em 0.6em;
+}
+#dc-dock button {
+  color: #e6edf3;
+}
+#dc-dock:hover,
+#dc-dock:focus-within {
   opacity: 1;
 }
-html.dc-kb-open #dc-keybar-toggle {
+html.dc-kb-open #dc-dock {
   display: none;
 }
 

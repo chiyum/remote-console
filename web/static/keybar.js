@@ -7,6 +7,8 @@
 //   - ▲ 上捲／▼ 下捲與手指上下滑（ADR 0009）：Claude／Codex 是全螢幕程式，tmux 沒有 scrollback、手機觸控也不會產生滾輪，
 //     所以改由後端依 pane 狀態送翻頁鍵或滾輪序列。手指往下拖＝看更早內容；位移沒超過門檻視為輕點，照常聚焦叫出鍵盤；
 //     多指（縮放）不處理；沒有慣性，手指放開後只把已經滑過的列數送完。桌機滑鼠滾輪與拖曳選字不經過這裡。
+//   - 「← 清單」返回主頁（ADR 0010）：展開時是按鍵列第一顆，收起時與「⌨ 按鍵」並排在右下角的 dock；
+//     用 <a> 保留連結語意（長按可開新分頁），不呼叫 history.back()（從新開表單直接進來時沒有可退的主頁）。
 //   - 展開時把 #terminal-container 縮成「視窗高 − 按鍵列高」再呼叫 window.term.fit()，xterm 重算列數、
 //     ttyd 送 resize 給 tmux，最底一行不會被蓋住。
 "use strict";
@@ -77,6 +79,21 @@
   toggle.type = "button";
   toggle.textContent = "⌨ 按鍵";
   toggle.title = "展開按鍵列";
+  /** 返回 session 清單的連結；tabindex=-1 與其他鍵一致，不搶焦點。主頁自己會還原分頁與捲動位置。 */
+  const makeBack = (id, extraClass) => {
+    const a = document.createElement("a");
+    a.id = id;
+    a.href = "/#sessions";
+    a.tabIndex = -1;
+    a.textContent = "← 清單";
+    a.setAttribute("aria-label", "返回 session 清單");
+    if (extraClass) a.className = extraClass;
+    return a;
+  };
+  const barBack = makeBack("dc-kb-back", "dc-kb-back");
+  const dock = document.createElement("div");
+  dock.id = "dc-dock";
+  dock.append(makeBack("dc-dock-back", "dc-kb-back"), toggle);
 
   /** 建一顆不會取得焦點的按鈕；動作在 click 執行（pointerdown 只負責擋焦點）。 */
   const makeButton = (label, onClick, extraClass) => {
@@ -93,7 +110,7 @@
     });
     return b;
   };
-  for (const n of [bar, toggle]) {
+  for (const n of [bar, dock]) {
     // 取消預設以免按鈕或 xterm 取得焦點；touchstart 不能取消（會連 click 一起吃掉）。
     for (const ev of ["pointerdown", "mousedown"]) {
       n.addEventListener(ev, (e) => {
@@ -155,6 +172,7 @@
   const sendKey = (key) => enqueue(() => post("/api/sessions/keys", { key }, "按鍵"));
   const sendScroll = (action, count) => enqueue(() => post("/api/sessions/scroll", count ? { action, count } : { action }, "捲動"));
 
+  bar.append(barBack);
   // ▲／▼ 兩顆包成一組不換行的 flex 子項：按鍵列換行時兩顆永遠相鄰、在同一排。
   const scrollGroup = document.createElement("span");
   scrollGroup.className = "dc-kb-group";
@@ -201,7 +219,7 @@
   const layout = () => {
     const px = 15 * scale();
     bar.style.fontSize = px + "px";
-    toggle.style.fontSize = px + "px";
+    dock.style.fontSize = px + "px";
     const h = open ? Math.ceil(bar.getBoundingClientRect().height) : 0;
     html.style.setProperty("--dc-kb-h", h + "px");
     fit();
@@ -325,7 +343,7 @@
   document.addEventListener("touchend", endSwipe, { capture: true, passive: false });
   document.addEventListener("touchcancel", endSwipe, { capture: true, passive: false });
 
-  document.body.append(bar, toggle);
+  document.body.append(bar, dock);
   open = loadOpen();
   html.classList.toggle("dc-kb-open", open);
   layout();
