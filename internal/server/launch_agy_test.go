@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,19 @@ func TestLaunchAgyClaimsOnlyMatchingNewTokenAndProfile(t *testing.T) {
 	res, err := l.Launch(context.Background(), LaunchRequest{Tool: "agy", Profile: "work"})
 	if err != nil || !strings.HasSuffix(res.Name, acceptedRun) {
 		t.Fatalf("wrong launch claim: %+v %v", res, err)
+	}
+	expected := []string{l.Cfg.AiusePath, "agy", "work", "--yolo"}
+	foundHelper := false
+	for _, call := range ft.calls {
+		if call[0] == "new-session" {
+			foundHelper = true
+			if len(call) < len(expected) || !slices.Equal(call[len(call)-len(expected):], expected) {
+				t.Fatalf("wrong Gemini helper argv: %v", call)
+			}
+		}
+	}
+	if !foundHelper {
+		t.Fatal("Gemini launch did not create an aiuse helper")
 	}
 	if prof := profilesResponse(l.Cfg); len(prof.Agy) != 1 || len(prof.AgyNeedsLogin) != 0 {
 		t.Fatalf("unexpected profile status: %+v", prof)

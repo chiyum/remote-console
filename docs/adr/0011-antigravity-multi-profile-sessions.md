@@ -13,6 +13,8 @@
 
 ## 代價與回退
 
+2026-12-06 新開 Gemini 的工作台 helper 一律傳 `--yolo`。由 adapter 設定該程序的原生與 aiuse 工具權限，工作台仍以原配對、helper token、profile 和 pane 核對身分。網頁接回活程序及既有恢復指令沿用原行為。這個啟動引數要求先裝支援它的 adapter 再切換工作台，回退則先切回並重載舊工作台再還原 adapter。
+
 採 profile-private spool，省去額外模型憑證和 hook 端點。狀態資料依既有輪詢讀到，未收到或超過兩分鐘則顯示未知。Google OAuth 與 CLI 推出新版時需再確認 profile 路徑與事件契約。
 
 先保留原工作台 binary、aiuse 與 ttyd attach 檔案備份。需要回退時換回對應檔案，具名重載 web 服務後重連。已登入的 Antigravity profile 各自保存在原位置。

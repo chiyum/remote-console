@@ -171,4 +171,7 @@ MIT. See [LICENSE](LICENSE).
 Install the pinned official Antigravity CLI and keep the matching `aiuse` and `agy-profile.py` scripts side by side.
 From the host terminal, run `aiuse agy <profile> init` and `aiuse agy <profile> login`. Sign in separately on each host.
 Select **Gemini** and a registered profile on the paired dashboard. The Sessions tab opens or reconnects to the managed terminal.
+New dashboard launches use `--yolo` to approve tools automatically and turn off both terminal sandboxes. Tool access extends to the files the current macOS user can access, including other local profiles. The model uses the selected profile's Google OAuth.
+Reconnecting uses the running process and its existing permissions. To restart a conversation with full permissions from the host terminal, use `aiuse agy <profile> --yolo --conversation <id>`. A CLI launch without a full-access flag uses restricted mode.
+Update the adapter before switching the dashboard binary. To roll back, restore and reload the dashboard before restoring the adapter.
 Use the matching version of `scripts/ttyd-attach.sh` for pane identity checks. See [ADR 0011](docs/adr/0011-antigravity-multi-profile-sessions.md).

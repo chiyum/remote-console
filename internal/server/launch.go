@@ -130,6 +130,7 @@ func (l *Launcher) Launch(ctx context.Context, req LaunchRequest) (LaunchResult,
 			return LaunchResult{}, fmt.Errorf("%w: 請在主機執行 aiuse agy %s login 完成 Google 登入", validate.ErrInvalid, req.Profile)
 		}
 		env = append(env, "AIUSE_AGY_EXPECT_ROOT="+root)
+		argv = append(argv, "--yolo")
 	}
 	if req.Tool == "codex" || req.Tool == "agy" {
 		return l.launchViaAiuse(ctx, req, dir, env, argv)
@@ -344,7 +345,7 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 	// helperFailure 把 aiuse 自己失敗的情況也轉成結構化錯誤：helper pane 的輸出就是 aiuse 印的錯誤訊息。
 	helperFailure := func(msg, status string) error {
 		if req.Tool == "agy" {
-			return &LaunchFailure{Message: msg + "。請在主機執行 aiuse agy " + req.Profile + " 查看原因", ExitCode: status}
+			return &LaunchFailure{Message: msg + "。請在主機執行 aiuse " + strings.Join(argv[1:], " ") + " 查看原因", ExitCode: status}
 		}
 		return &LaunchFailure{Message: msg, ExitCode: status, LastScreen: l.lastScreen(id)}
 	}

@@ -477,9 +477,11 @@ MIT，見 [LICENSE](LICENSE)。
 Gemini 選項由具多帳號轉接的 aiuse 啟動官方 Antigravity CLI。先在主機終端機用
 `aiuse agy <profile> init` 建帳號，再用 `aiuse agy <profile> login` 完成 Google OAuth。每台工作台在自己的主機登入。
 回工作台選 Gemini 與 profile 後即可開啟終端機，從 Session 清單也可接回同一個受管理的 tmux session。
-有開啟的對話 ID 時，詳情提供恢復指令。非互動 CLI（如查 models／usage）沿用本機終端機。
+在配對的工作台新開 Gemini 時採用 `--yolo`，自動核准工具並關閉原生終端 sandbox 與 aiuse 沙箱。工具可存取同一個 macOS 使用者原本有權存取的檔案，包含其他本機 profile。模型使用所選 profile 的 Google OAuth。
+從 Session 清單接回時沿用原程序的權限。詳情提供原有的恢復指令，若要以完整權限重開，請用 `aiuse agy <profile> --yolo --conversation <id>`。本機 CLI 未加完整權限旗標時沿用受限模式。
 
 部署需提供同版 `aiuse` 和相鄰的 `agy-profile.py`，以及官方 1.5.24。使用既有的 aiuse 路徑及 profile root。
+先更新支援 `--yolo` 的 adapter，再切換工作台 binary。回退時先切回並重載舊工作台，再還原 adapter。
 Go collector 於輪詢時讀取 profile 下 `workflow/live` 的狀態，每筆須與主機、帳號、此次建立的 session 和 pane 相符。
 檔案只含識別和狀態。逾兩分鐘未收到有效事件顯示「未知」。任務由所選 profile 的 `workflow/state/` 提供，並核對本地 conversation。
 啟用本功能時使用同 repo 版本的 `scripts/ttyd-attach.sh`。沿用原有配對與瀏覽器授權。
