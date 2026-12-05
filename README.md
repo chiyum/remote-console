@@ -147,6 +147,22 @@ DC_RC_PROFILE=<舊版常駐的名稱，沒有就不給> ./install.sh
 - 卡片**不顯示對話內容**（最後回覆、tool、token）；燈號照常。
 - 沒有多帳號：一律用 `claude`／`codex` 的預設帳號（`~/.claude`、`~/.codex`）。
 
+### LM Studio 本地模型
+
+主機需有 Codex CLI（驗證基準 0.173.x）、提供 `/api/v1/models` 及 `/v1/responses` 的 LM Studio，以及位於 `~/.codex` 的 live `AGENTS.md`、`workflows` 和本次角色需要的 `agent-guides`。在 LM Studio 安裝已選模型並保存適用的推論模板和載入設定，將 API 綁在 loopback。用 `lms ls` 或 LM Studio 模型清單取得模型 key。
+
+```bash
+~/.local/share/dev-console/bin/dev-console local-init \
+  http://127.0.0.1:1234 '<model-key>' '<context-length>'
+```
+
+重新整理工作台，新開表單會顯示「本地模型」。選擇後指定目錄，按「開始」，開好的對話可以從 Session 清單接回。本地入口在 aiuse 與直接模式都免 profile，也不需要登入雲端帳號。第一次開受專案信任設定管控的目錄時，Codex 會在終端機要求確認。
+
+- `local-init` 建立私有的 `DC_DATA_DIR/local-codex`，已存在的目錄需保留。隔離測試可用 `DC_LOCAL_CODEX_HOME` 指向另一個絕對路徑，讓初始化與 web 服務採用相同目錄。這個 `CODEX_HOME` 保存本地 session，透過 live `AGENTS.md` 及 `workflows` 取得共用規則。備份或解除安裝工作台時一併考量此目錄內的對話紀錄。
+- 服務從 LM Studio 查核指定的已安裝模型，重用已載入且 context 相符的實例。需要時依已存主機設定冷載，再啟動 Codex。API 或載入失敗會留在表單顯示原因，修正 LM Studio 後可從原入口重試。
+- 本地流程依角色使用獨立的 `codex exec` 程序。主 session 用 `dev-console local-role <pm-scope|architect|reviewer|qa|pm-verdict> <證據目錄>` 派遣，從 stdin 傳當前角色的交棒內容。角色程序會在上游材料之前標明本階段責任與界線，並在材料之後重申交付格式。證據目錄須已存在並位於 home 之下。每次派遣保留 thread ID、JSONL、退出碼和角色報告，必要角色不可用會顯示 `AGENT_UNAVAILABLE`。若透過 shell 派遣時需要連本機 API 的權限，由 Codex 顯示核准請求。適用級別與凍結依 live 制度。已驗範圍見 [ADR 0012](docs/adr/0012-local-codex-sessions.md)。
+- 角色取消時先請 Codex 中斷這次執行。若 architect 程序啟動後未正常收尾，`receipt.json` 會標記 `writerRetained`，同一工作目錄及其別名均暫停重派。保留檔指向原證據目錄。先依證據核對該次 Codex 與工具程序皆已結束、檢查工作目錄留下的變更，再由主機操作者移除該筆保留檔並按共用流程接續。
+
 ### Tailscale ACL（本機掛 tag 時才需要）
 
 本機掛 tag（例如 `tag:workstation`）後不屬於 `autogroup:self`，手機預設連不到。維持一條最小規則，來源只給擁有者本人：

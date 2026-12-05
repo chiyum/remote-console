@@ -117,6 +117,19 @@ Codex sessions started through aiuse are claimed by protocol markers, not by a l
 - Cards **do not show conversation content** (last reply, tool, tokens); status lights still work.
 - No multiple accounts: `claude` / `codex` always use their default accounts.
 
+## Local model
+
+On a host with Codex CLI 0.173.x, LM Studio's loopback API, a configured local model and a live Codex workflow under `~/.codex`, enable the **本地模型** option with:
+
+```bash
+~/.local/share/dev-console/bin/dev-console local-init \
+  http://127.0.0.1:1234 '<model-key>' '<context-length>'
+```
+
+Choose **本地模型** and a working directory in the new-session form. Reopen the conversation from the Session tab. Both workbench modes support local sessions without a profile or cloud login. The host stores the private local runtime under `DC_DATA_DIR/local-codex`. Set `DC_LOCAL_CODEX_HOME` for an isolated instance. LM Studio loads the selected installed model when needed and reports startup failures in the form.
+
+Local workflow roles run as independent `codex exec` sessions against the same LM Studio instance. The workbench stores each role's actual thread ID, event log, exit status and report in the task's evidence directory. See [setup and role usage](README.md#lm-studio-本地模型).
+
 ## Use
 
 - Overview: `https://<machine>.<tailnet>.ts.net/` (locally: `http://dev-console.localhost:7690/`).

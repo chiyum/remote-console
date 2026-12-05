@@ -34,7 +34,7 @@ func invalidf(format string, a ...any) error {
 
 // Tool 驗證工作台支援的 CLI。
 func Tool(tool string) error {
-	if tool != "claude" && tool != "codex" && tool != "agy" {
+	if tool != "claude" && tool != "codex" && tool != "agy" && tool != "local" {
 		return invalidf("不支援的工具")
 	}
 	return nil
@@ -42,6 +42,9 @@ func Tool(tool string) error {
 
 // Profile 驗證 profile 名稱格式，且必須是 <root>/<tool>/ 底下實際存在的目錄（不跟隨 symlink）。
 func Profile(root, tool, name string) error {
+	if tool == "local" {
+		return invalidf("本地模型不使用 profile")
+	}
 	if err := Tool(tool); err != nil {
 		return err
 	}
@@ -63,7 +66,7 @@ func Profile(root, tool, name string) error {
 
 // ListProfiles 列出 <root>/<tool>/ 底下合法的 profile 名稱（與 Profile 同一套規則）。
 func ListProfiles(root, tool string) []string {
-	if Tool(tool) != nil {
+	if tool == "local" || Tool(tool) != nil {
 		return nil
 	}
 	dir := filepath.Join(root, tool)

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/chiyum/remote-console/internal/config"
 	"github.com/chiyum/remote-console/internal/hookstore"
 	"github.com/chiyum/remote-console/internal/hub"
+	"github.com/chiyum/remote-console/internal/localcodex"
 	"github.com/chiyum/remote-console/internal/procscan"
 	"github.com/chiyum/remote-console/internal/server"
 	"github.com/chiyum/remote-console/internal/sessionmeta"
@@ -129,11 +131,38 @@ func loopbackAddr(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// runCLI 是本機管理子命令；它們只動 DataDir 的 0600 檔，所以必須以本機使用者身分執行。
+// runCLI 是由主機使用者執行的本機管理及角色子命令。
 func runCLI(cfg config.Config, args []string) int {
 	switch args[0] {
 	case "version":
 		fmt.Println("dev-console")
+	case "local-init":
+		if len(args) != 4 {
+			fmt.Fprintln(os.Stderr, "用法：dev-console local-init <LM Studio loopback URL> <模型 key> <context 長度>")
+			return 2
+		}
+		contextLength, err := strconv.Atoi(args[3])
+		if err != nil || contextLength <= 0 {
+			fmt.Fprintln(os.Stderr, "context 長度須為正整數")
+			return 2
+		}
+		settings := config.LocalModel{Endpoint: args[1], Model: args[2], Context: contextLength, WorkflowRoot: filepath.Join(cfg.Home, ".codex")}
+		if err := localcodex.Init(cfg.LocalHome(), settings); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println(cfg.LocalHome())
+	case "local-role":
+		if len(args) != 3 {
+			fmt.Fprintln(os.Stderr, "AGENT_UNAVAILABLE：dev-console local-role <角色階段> <證據目錄>（交棒由 stdin 傳入）")
+			return 2
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := localcodex.RunRole(ctx, cfg, args[1], args[2], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "AGENT_UNAVAILABLE：", err)
+			return 1
+		}
 	case "pair":
 		code, err := authstore.IssuePairCode(cfg.DataDir, 10*time.Minute)
 		if err != nil {
@@ -168,7 +197,7 @@ func runCLI(cfg config.Config, args []string) int {
 		}
 		fmt.Println("已撤銷所有已配對裝置")
 	default:
-		fmt.Fprintln(os.Stderr, "用法：dev-console [pair|devices|revoke-all|ttyd-status|version]（不帶參數＝啟動服務）")
+		fmt.Fprintln(os.Stderr, "用法：dev-console [pair|devices|revoke-all|ttyd-status|version|local-init|local-role]（不帶參數＝啟動服務）")
 		return 2
 	}
 	return 0

@@ -101,6 +101,9 @@ func (l *Launcher) Launch(ctx context.Context, req LaunchRequest) (LaunchResult,
 	if err := validate.Tool(req.Tool); err != nil {
 		return LaunchResult{}, err
 	}
+	if req.Tool == "local" {
+		return l.launchLocal(ctx, req)
+	}
 	if !l.Cfg.AiuseAvailable() {
 		if req.Tool == "agy" {
 			return LaunchResult{}, fmt.Errorf("%w: Antigravity 需要支援多帳號的 aiuse", validate.ErrInvalid)
@@ -441,6 +444,9 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 			tool = "Antigravity"
 		} else {
 			screen = l.lastScreen(s.ID)
+			if s.Tool == "local" {
+				tool = "本地模型"
+			}
 		}
 		if err := tmux.KillSessionChecked(context.Background(), l.Tmux, s.ID); err != nil {
 			log.Printf("[launch] 刪除提早結束的 %s（%s）失敗：%v", s.Name, s.ID, err)
@@ -452,6 +458,9 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 		restore() // session 不在時是空操作；保險起見一律還原
 		if s.Tool == "agy" {
 			return &LaunchFailure{Message: "Antigravity session 建立後立刻被關閉"}
+		}
+		if s.Tool == "local" {
+			return &LaunchFailure{Message: "本地模型 session 建立後立刻被關閉"}
 		}
 		return &LaunchFailure{Message: "Codex session 建立後立刻被關閉", LastScreen: l.lastScreen(helperID)}
 	}

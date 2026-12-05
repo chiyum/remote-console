@@ -373,11 +373,13 @@ type ProfilesResponse struct {
 	Codex         []string `json:"codex"`
 	Agy           []string `json:"agy"`
 	AgyNeedsLogin []string `json:"agyNeedsLogin"`
+	Local         bool     `json:"local"`
 }
 
 func profilesResponse(cfg config.Config) ProfilesResponse {
+	local := cfg.LocalAvailable()
 	if !cfg.AiuseAvailable() {
-		return ProfilesResponse{Mode: "direct", Claude: []string{}, Codex: []string{}, Agy: []string{}, AgyNeedsLogin: []string{}}
+		return ProfilesResponse{Mode: "direct", Claude: []string{}, Codex: []string{}, Agy: []string{}, AgyNeedsLogin: []string{}, Local: local}
 	}
 	orEmpty := func(v []string) []string {
 		if v == nil {
@@ -398,6 +400,7 @@ func profilesResponse(cfg config.Config) ProfilesResponse {
 	}
 	return ProfilesResponse{
 		Agy: agy, AgyNeedsLogin: needsLogin,
+		Local:  local,
 		Mode:   "aiuse",
 		Claude: orEmpty(validate.ListProfiles(cfg.ProfilesRoot, "claude")),
 		Codex:  orEmpty(validate.ListProfiles(cfg.ProfilesRoot, "codex")),

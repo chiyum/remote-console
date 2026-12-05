@@ -577,6 +577,8 @@ func (c *Collector) transcriptAllowed(p string) bool {
 
 func guessTool(s tmux.Session) string {
 	switch {
+	case s.DCCreated == "1" && strings.HasPrefix(s.Name, tmux.LocalSessionPrefix):
+		return "local"
 	case s.Managed == "codex-v1" || s.Managed == "codex-direct-v1" || strings.HasPrefix(s.Name, "aiuse-codex-") || strings.HasPrefix(s.Name, "dc-codex-"):
 		return "codex"
 	// dc-claude-*／dc-codex-* 是沒有 aiuse 時網頁直接開的 session（直接模式），不帶任何 @aiuse_* 標記。

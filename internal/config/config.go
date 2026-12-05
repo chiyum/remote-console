@@ -42,7 +42,9 @@ type Config struct {
 	// 空值＝從 SessionPath 找 claude／codex。有 aiuse 時不使用。
 	ClaudeBin string
 	CodexBin  string
-	TmuxPath  string
+	// LocalCodexHome 指向單一本地 runtime。未指定時使用 DataDir/local-codex。
+	LocalCodexHome string
+	TmuxPath       string
 	// SessionPath 是新開 session 時注入的 PATH；launchd 預設 PATH 太短，
 	// 若不帶，claude 內的 Bash 工具會找不到 brew 指令。
 	SessionPath string
@@ -77,23 +79,24 @@ func userHomeDir() string {
 func Load() Config {
 	home := envOr("HOME", userHomeDir())
 	c := Config{
-		Home:          home,
-		ListenAddr:    envOr("DC_LISTEN_ADDR", "127.0.0.1:7690"),
-		HookAddr:      envOr("DC_HOOK_ADDR", "127.0.0.1:7691"),
-		TtydSocket:    envOr("DC_TTYD_SOCKET", filepath.Join(home, ".local/share/dev-console/run/ttyd.sock")),
-		PublicHost:    strings.TrimSuffix(envOr("DC_PUBLIC_HOST", ""), "."),
-		LocalHost:     envOr("DC_LOCAL_HOST", "dev-console.localhost"),
-		AllowedLogins: splitList(os.Getenv("DC_ALLOWED_LOGINS")),
-		ProfilesRoot:  envOr("DC_PROFILES_ROOT", filepath.Join(home, ".ai-profiles")),
-		ClaudeHome:    envOr("DC_CLAUDE_HOME", filepath.Join(home, ".claude")),
-		AiusePath:     envOr("DC_AIUSE_PATH", filepath.Join(home, ".local/bin/aiuse")),
-		ClaudeBin:     envOr("DC_CLAUDE_BIN", ""),
-		CodexBin:      envOr("DC_CODEX_BIN", ""),
-		TmuxPath:      envOr("DC_TMUX_PATH", "/opt/homebrew/bin/tmux"),
-		SessionPath:   envOr("DC_SESSION_PATH", envOr("PATH", "/usr/bin:/bin")),
-		Lang:          envOr("LANG", "en_US.UTF-8"),
-		DataDir:       envOr("DC_DATA_DIR", filepath.Join(home, ".local/share/dev-console")),
-		PollInterval:  2 * time.Second,
+		Home:           home,
+		ListenAddr:     envOr("DC_LISTEN_ADDR", "127.0.0.1:7690"),
+		HookAddr:       envOr("DC_HOOK_ADDR", "127.0.0.1:7691"),
+		TtydSocket:     envOr("DC_TTYD_SOCKET", filepath.Join(home, ".local/share/dev-console/run/ttyd.sock")),
+		PublicHost:     strings.TrimSuffix(envOr("DC_PUBLIC_HOST", ""), "."),
+		LocalHost:      envOr("DC_LOCAL_HOST", "dev-console.localhost"),
+		AllowedLogins:  splitList(os.Getenv("DC_ALLOWED_LOGINS")),
+		ProfilesRoot:   envOr("DC_PROFILES_ROOT", filepath.Join(home, ".ai-profiles")),
+		ClaudeHome:     envOr("DC_CLAUDE_HOME", filepath.Join(home, ".claude")),
+		AiusePath:      envOr("DC_AIUSE_PATH", filepath.Join(home, ".local/bin/aiuse")),
+		ClaudeBin:      envOr("DC_CLAUDE_BIN", ""),
+		CodexBin:       envOr("DC_CODEX_BIN", ""),
+		LocalCodexHome: envOr("DC_LOCAL_CODEX_HOME", ""),
+		TmuxPath:       envOr("DC_TMUX_PATH", "/opt/homebrew/bin/tmux"),
+		SessionPath:    envOr("DC_SESSION_PATH", envOr("PATH", "/usr/bin:/bin")),
+		Lang:           envOr("LANG", "en_US.UTF-8"),
+		DataDir:        envOr("DC_DATA_DIR", filepath.Join(home, ".local/share/dev-console")),
+		PollInterval:   2 * time.Second,
 	}
 	if d, err := time.ParseDuration(os.Getenv("DC_POLL_INTERVAL")); err == nil && d >= 500*time.Millisecond {
 		c.PollInterval = d

@@ -485,6 +485,7 @@ func TestGuessTool(t *testing.T) {
 	cases := map[string]tmux.Session{
 		"codex":  {Name: "dc-codex-20261121T000000Z-abcdef"},
 		"claude": {Name: "dc-claude-20261121T000000Z-abcdef"},
+		"local":  {Name: "dc-local-20261121T000000Z-abcdef", DCCreated: "1", ActivePane: &tmux.Pane{Command: "codex"}},
 		"":       {Name: "plain"},
 	}
 	cases["codex"+"/v1"] = tmux.Session{Name: "x", Managed: "codex-v1"}

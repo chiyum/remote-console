@@ -216,6 +216,9 @@ type NewSessionSpec struct {
 	Options map[string]string // 建立後 set-option 的 session 選項
 }
 
+// LocalSessionPrefix 讓清單在重啟後仍能辨識本地 Codex 開的終端機。
+const LocalSessionPrefix = "dc-local-"
+
 // NewSession 建立 detached session 並回傳 session id（$N）。
 func NewSession(ctx context.Context, r Runner, spec NewSessionSpec) (string, error) {
 	args := []string{"new-session", "-d", "-P", "-F", "#{session_id}", "-s", spec.Name, "-c", spec.Dir}

@@ -21,7 +21,7 @@ const LIGHT_TEXT = {
 // 「未知」與「唯讀」不是 hook 回報的狀態，是前端依卡片種類推得的徽章，不放進 LIGHT_TEXT（那是 hook 狀態的對照表）。
 const DERIVED_TEXT = { unknown: "未知", readonly: "唯讀" };
 const STATUS_TEXT = { awaiting_user: "等你決定", running: "進行中", reported: "已回報", awaiting_next_batch: "等下一批", done: "完成" };
-const TOOL_TEXT = { claude: "Claude", codex: "Codex", agy: "Gemini" };
+const TOOL_TEXT = { claude: "Claude", codex: "Codex", agy: "Gemini", local: "本地模型" };
 const ALERT_STATES = new Set(["waiting_permission", "question"]);
 
 /** 建立元素的小工具：el("div", {class: "x"}, child...)；字串子節點一律當純文字。 */
@@ -968,18 +968,22 @@ $("#ttyd").addEventListener("click", () => setTab("system"));
 
 // ---- 新開 session ----
 // mode：aiuse＝多 profile（顯示 profile 選單）；direct＝這台沒有 aiuse，直接開 claude／codex，不顯示 profile 選單。
-let profiles = { mode: "aiuse", claude: [], codex: [], agy: [], agyNeedsLogin: [] };
+let profiles = { mode: "aiuse", claude: [], codex: [], agy: [], agyNeedsLogin: [], local: false };
 const form = $("#launch-form");
 const isDirect = () => profiles.mode === "direct";
+const usesProfile = () => !isDirect() && form.tool.value !== "local";
 
 function fillProfiles() {
   const tool = form.tool.value;
   const sel = $("#profile-select");
-  // 直接模式整列隱藏並取消必填，否則空的 select 會擋住送出。
-  $("#profile-row").hidden = isDirect();
-  sel.required = !isDirect();
+  // 不使用 profile 的入口要取消必填，否則空的 select 會擋住送出。
+  const needsProfile = usesProfile();
+  $("#profile-row").hidden = !needsProfile;
+  sel.required = needsProfile;
   const selected = sel.value;
-  sel.replaceChildren(...(isDirect() ? [] : profiles[tool] || []).map((p) => el("option", { value: p }, p)));
+  if (needsProfile) {
+    sel.replaceChildren(...(profiles[tool] || []).map((p) => el("option", { value: p }, p)));
+  }
   if (Array.from(sel.options).some((p) => p.value === selected)) sel.value = selected;
   updateAgyLogin();
 }
@@ -1021,7 +1025,7 @@ function showLaunchFailure(body, data) {
   $("#exit-code").textContent = Number.isInteger(data.exitCode) ? `結束碼 ${data.exitCode}` : "結束碼不明";
   const screen = $("#exit-screen");
   const text = String(data.lastScreen || "").replace(/\s+$/, "");
-  screen.textContent = text || (body.tool === "agy" ? data.error : "（沒有輸出）");
+  screen.textContent = text || (body.tool === "agy" || body.tool === "local" ? data.error : "（沒有輸出）");
   screen.classList.toggle("muted", !text);
   $("#launch-result").hidden = false;
   $("#exit-title").focus();
@@ -1038,7 +1042,8 @@ form.addEventListener("submit", async (e) => {
   $("#launch-result").hidden = true;
   btn.disabled = true;
   btn.textContent = "建立中…";
-  const body = { tool: form.tool.value, profile: isDirect() ? "" : form.profile.value, dir: $("#dir-details").open ? form.dir.value.trim() : "" };
+  const body = { tool: form.tool.value, dir: $("#dir-details").open ? form.dir.value.trim() : "" };
+  if (usesProfile()) body.profile = form.profile.value;
   try {
     const res = await fetch("/api/sessions", {
       method: "POST",
@@ -1116,6 +1121,7 @@ async function init() {
     const p = await fetch("/api/profiles").then((r) => (r.ok ? r.json() : null));
     if (p) profiles = { ...profiles, ...p };
     $("#agy-tool").hidden = isDirect() || !p || !Array.isArray(p.agy);
+    $("#local-tool").hidden = profiles.local !== true;
     fillProfiles();
     refreshTtyd();
     setInterval(refreshTtyd, 30000);
