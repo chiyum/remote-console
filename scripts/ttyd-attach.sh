@@ -28,10 +28,33 @@ if [ "$#" -ne 1 ] || ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$ ]]; then
   sleep 3
   exit 1
 fi
-if ! "$TMUX_BIN" has-session -t "=$name" 2>/dev/null; then
+target="=$name"
+attach_argv=()
+if [[ "$name" == aiuse-agy-* ]]; then
+  # 固定本次已就緒的 tmux ID 與 pane PID，避免檢查後碰到同名重建。
+  proof_format='#{session_id}:#{@aiuse_managed}:#{@aiuse_tool}:#{@aiuse_schema}:#{@aiuse_ready}:#{@aiuse_name}:#{@aiuse_profile}:#{@aiuse_agy_run}:#{@aiuse_agy_pane}:#{@aiuse_agy_pid}'
+  proof=$("$TMUX_BIN" display-message -p -t "=$name:" "$proof_format" 2>/dev/null || true)
+  IFS=: read -r id managed tool schema ready claimed profile run pane pid <<<"$proof"
+  prefix="aiuse-agy-$profile-"
+  suffix="${name#"$prefix"}"
+  actual=$("$TMUX_BIN" display-message -p -t "$id:" '#{session_id}:#{pane_id}:#{pane_dead}:#{pane_pid}' 2>/dev/null || true)
+  if ! [[ "$id" =~ ^\$[0-9]+$ && "$managed" == agy-direct-v1 && "$tool" == agy &&
+    "$schema" == 1 && "$ready" == 1 && "$claimed" == "$name" && "$name" == "$prefix"* &&
+    "$profile" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$ && "$run" =~ ^[0-9a-f]{24}$ &&
+    "$suffix" =~ ^[0-9]{8}T[0-9]{6}Z-$run$ && "$pane" =~ ^%[0-9]{1,9}$ &&
+    "$pid" =~ ^[1-9][0-9]{0,9}$ && "$actual" == "$id:$pane:0:$pid" ]]; then
+    echo "dev-console：Antigravity session 已失效，請由清單重新選取。"
+    exit 1
+  fi
+  condition="#{==:#{session_id}:#{pane_id}:#{pane_dead}:#{pane_pid},$id:$pane:0:$pid}"
+  reject="display-message -p 'Antigravity session 已失效，請由清單重新選取。' ; run-shell 'exit 1'"
+  attach_argv=(if-shell -F -t "$id:" "$condition" "attach-session -t '$id'" "$reject")
+elif ! "$TMUX_BIN" has-session -t "$target" 2>/dev/null; then
   echo "dev-console：找不到 tmux session「${name}」。"
   sleep 3
   exit 1
+else
+  attach_argv=(attach-session -t "$target")
 fi
 # ttyd 由 launchd 啟動，不在 tmux 內；保險起見清掉 TMUX，避免被當成巢狀而拒絕 attach。
 unset TMUX
@@ -42,7 +65,7 @@ unset TMUX
 # 最後一次 close 就沒有東西要排空。
 # 非互動 bash 的背景工作 stdin 會被導到 /dev/null，所以要明寫 <&0。tmux 與 bash 同一個
 # process group（非互動 shell 不開 job control），是 tty 的前景群組，視窗縮放的 SIGWINCH 照樣送得到 tmux。
-"$TMUX_BIN" attach-session -t "=$name" <&0 &
+"$TMUX_BIN" "${attach_argv[@]}" <&0 &
 child=$!
 # 斷線後最多等 tmux 這麼多秒，逾時就 KILL。
 HUP_GRACE=3

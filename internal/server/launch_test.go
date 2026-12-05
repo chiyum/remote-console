@@ -29,7 +29,8 @@ type claimTmux struct {
 	// deadStatus 是 helper pane 結束時的 exit status（空＝"0"）。
 	deadStatus string
 	// token 是從 new-session 的 -s dc-launch-<token> 擷取的本次 token；列 session 時把列內的 thisToken 換成它。
-	token string
+	token        string
+	agyPaneProof string
 }
 
 // thisToken 是測試列裡「本次 helper 的 token」的佔位字；實際值在 Launch 內隨機產生，由假 tmux 代入。
@@ -58,6 +59,12 @@ func (f *claimTmux) Run(_ context.Context, args ...string) (string, error) {
 		}
 		return strings.ReplaceAll(strings.Join(rows, "\n"), thisToken, f.token) + "\n", nil
 	case "display-message":
+		if args[len(args)-1] == "#{session_id}:#{pane_id}:#{pane_dead}:#{pane_pid}" && args[3] == "$1:" {
+			if f.agyPaneProof != "" {
+				return f.agyPaneProof, nil
+			}
+			return "$1:%2:0:5432\n", nil
+		}
 		if args[len(args)-1] == "#{pane_dead}:#{pane_dead_status}" {
 			f.asked++
 			if f.asked > f.deadAfter {

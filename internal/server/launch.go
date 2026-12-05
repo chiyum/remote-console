@@ -102,6 +102,9 @@ func (l *Launcher) Launch(ctx context.Context, req LaunchRequest) (LaunchResult,
 		return LaunchResult{}, err
 	}
 	if !l.Cfg.AiuseAvailable() {
+		if req.Tool == "agy" {
+			return LaunchResult{}, fmt.Errorf("%w: Antigravity 需要支援多帳號的 aiuse", validate.ErrInvalid)
+		}
 		return l.launchDirect(ctx, req)
 	}
 	if err := validate.Profile(l.Cfg.ProfilesRoot, req.Tool, req.Profile); err != nil {
@@ -115,7 +118,17 @@ func (l *Launcher) Launch(ctx context.Context, req LaunchRequest) (LaunchResult,
 	env := []string{"PATH=" + l.Cfg.SessionPath, "LANG=" + l.Cfg.Lang}
 	argv := []string{l.Cfg.AiusePath, req.Tool, req.Profile}
 
-	if req.Tool == "codex" {
+	if req.Tool == "agy" {
+		root, err := l.Cfg.AgyProfilesRoot()
+		if err != nil {
+			return LaunchResult{}, fmt.Errorf("%w: %s", validate.ErrInvalid, err.Error())
+		}
+		if !validate.AgyCredentialPresent(root, req.Profile) {
+			return LaunchResult{}, fmt.Errorf("%w: 請在主機執行 aiuse agy %s login 完成 Google 登入", validate.ErrInvalid, req.Profile)
+		}
+		env = append(env, "AIUSE_AGY_EXPECT_ROOT="+root)
+	}
+	if req.Tool == "codex" || req.Tool == "agy" {
 		return l.launchViaAiuse(ctx, req, dir, env, argv)
 	}
 
@@ -206,6 +219,16 @@ func codexProfileMatches(s tmux.Session, profile string) bool {
 	return false
 }
 
+func launchProfileMatches(s tmux.Session, req LaunchRequest) bool {
+	switch req.Tool {
+	case "agy":
+		return s.IsManagedAgy() && s.Profile == req.Profile
+	case "codex":
+		return codexProfileMatches(s, req.Profile)
+	}
+	return false
+}
+
 // helperExitWait 是認領後等 helper pane 裡的 aiuse 自然結束的上限。
 var helperExitWait = 10 * time.Second
 
@@ -236,12 +259,13 @@ func (l *Launcher) codexLaunchLock(ctx context.Context, profile string) (func(),
 //     驗證失敗會刪掉本次剛標 ready 的 session，其餘只剩輸出與結束；等 aiuse 結束才刪 helper，這段驗證與刪除才不會被 SIGHUP 截斷，
 //     也不讓 dev-console 依賴「ready 後沒有其他步驟」這個隱含假設。aiuse 標 ready 後幾乎立即結束，這個等待通常很短。
 func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir string, env, argv []string) (LaunchResult, error) {
-	unlock, err := l.codexLaunchLock(ctx, req.Profile)
-	if err != nil {
-		return LaunchResult{}, err
+	if req.Tool == "codex" {
+		unlock, err := l.codexLaunchLock(ctx, req.Profile)
+		if err != nil {
+			return LaunchResult{}, err
+		}
+		defer unlock()
 	}
-	// 鎖要涵蓋到 helper 刪除為止：helper 還在時下一次新開若開始，aiuse 可能仍在建立中。
-	defer unlock()
 	before := map[string]bool{}
 	existing, _ := tmux.ListSessions(ctx, l.Tmux)
 	for _, s := range existing {
@@ -275,14 +299,16 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 		var legacy []tmux.Session
 		for _, s := range sessions {
 			if before[s.Name] || s.Ready != "1" || s.Created.Before(start) || !validate.SessionName(s.Name) ||
-				!codexProfileMatches(s, req.Profile) {
+				!launchProfileMatches(s, req) {
 				continue
 			}
 			switch s.LaunchToken {
 			case token:
 				return s, true, nil
 			case "":
-				legacy = append(legacy, s)
+				if req.Tool == "codex" {
+					legacy = append(legacy, s)
+				}
 			}
 		}
 		if !allowLegacy || len(legacy) == 0 {
@@ -307,10 +333,16 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 				return LaunchResult{}, err
 			}
 		}
+		if req.Tool == "agy" && !s.CheckAgyPane(ctx, l.Tmux) {
+			return LaunchResult{}, &LaunchFailure{Message: "Antigravity 原始窗格已切換或結束，請返回清單"}
+		}
 		return LaunchResult{Name: s.Name, TermURL: "/term/?arg=" + s.Name, Dir: dir}, nil
 	}
 	// helperFailure 把 aiuse 自己失敗的情況也轉成結構化錯誤：helper pane 的輸出就是 aiuse 印的錯誤訊息。
 	helperFailure := func(msg, status string) error {
+		if req.Tool == "agy" {
+			return &LaunchFailure{Message: msg + "。請在主機執行 aiuse agy " + req.Profile + " 查看原因", ExitCode: status}
+		}
 		return &LaunchFailure{Message: msg, ExitCode: status, LastScreen: l.lastScreen(id)}
 	}
 	deadline := time.Now().Add(15 * time.Second)
@@ -329,7 +361,7 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 			if ok {
 				return claim(s)
 			}
-			return LaunchResult{}, helperFailure(fmt.Sprintf("aiuse 結束（exit %s）但沒有建立可認領的 codex session", status), status)
+			return LaunchResult{}, helperFailure(fmt.Sprintf("aiuse 結束（exit %s）但沒有建立可認領的 %s session", status, req.Tool), status)
 		}
 		select {
 		case <-ctx.Done():
@@ -337,7 +369,7 @@ func (l *Launcher) launchViaAiuse(ctx context.Context, req LaunchRequest, dir st
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return LaunchResult{}, helperFailure("aiuse 未在 15 秒內建立 codex session", "")
+	return LaunchResult{}, helperFailure(fmt.Sprintf("aiuse 未在 15 秒內建立 %s session", req.Tool), "")
 }
 
 // surviveWatchPoll 是觀察期間查 pane 狀態的間隔；surviveProbeTimeout 是 ctx 已取消後收尾查詢的上限。
@@ -382,7 +414,11 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 		}
 	}
 	probe := func(c context.Context) (paneState, string) {
-		out, err := l.Tmux.Run(c, "display-message", "-p", "-t", s.ID, "#{session_id}:#{pane_dead}:#{pane_dead_status}")
+		target := s.ID
+		if s.Tool == "agy" {
+			target = s.AgyPane
+		}
+		out, err := l.Tmux.Run(c, "display-message", "-p", "-t", target, "#{session_id}:#{pane_dead}:#{pane_dead_status}")
 		gotID, rest, _ := strings.Cut(strings.TrimSpace(out), ":")
 		if err == nil && gotID == s.ID {
 			if dead, status, _ := strings.Cut(rest, ":"); dead == "1" {
@@ -399,15 +435,24 @@ func (l *Launcher) beginSurviveWatch(ctx context.Context, s tmux.Session, helper
 		return paneUnknown, ""
 	}
 	earlyExit := func(status string) error {
-		screen := l.lastScreen(s.ID)
+		screen := ""
+		tool := "Codex"
+		if s.Tool == "agy" {
+			tool = "Antigravity"
+		} else {
+			screen = l.lastScreen(s.ID)
+		}
 		if err := tmux.KillSessionChecked(context.Background(), l.Tmux, s.ID); err != nil {
 			log.Printf("[launch] 刪除提早結束的 %s（%s）失敗：%v", s.Name, s.ID, err)
 		}
 		log.Printf("[launch] %s 建立後 %s 內結束（exit %s），已刪除", s.Name, l.CodexSurvive, status)
-		return &LaunchFailure{Message: fmt.Sprintf("Codex session 建立後 %s 內就結束了", l.CodexSurvive), ExitCode: status, LastScreen: screen}
+		return &LaunchFailure{Message: fmt.Sprintf("%s session 建立後 %s 內就結束了", tool, l.CodexSurvive), ExitCode: status, LastScreen: screen}
 	}
 	gone := func() error {
 		restore() // session 不在時是空操作；保險起見一律還原
+		if s.Tool == "agy" {
+			return &LaunchFailure{Message: "Antigravity session 建立後立刻被關閉"}
+		}
 		return &LaunchFailure{Message: "Codex session 建立後立刻被關閉", LastScreen: l.lastScreen(helperID)}
 	}
 	cancelled := func() error {

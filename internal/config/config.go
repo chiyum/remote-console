@@ -110,6 +110,26 @@ func (c Config) AiuseAvailable() bool {
 	return isExecutableFile(c.AiusePath)
 }
 
+// AgyProfilesRoot verifies the authority shared with the local aiuse launcher.
+func (c Config) AgyProfilesRoot() (string, error) {
+	home, err := filepath.EvalSymlinks(c.Home)
+	if err != nil {
+		return "", err
+	}
+	configured := filepath.Clean(c.ProfilesRoot)
+	dir, err := filepath.EvalSymlinks(filepath.Dir(configured))
+	expected := filepath.Join(home, ".ai-profiles")
+	if err != nil || filepath.Join(dir, filepath.Base(configured)) != expected {
+		return "", fmt.Errorf("Antigravity 的 DC_PROFILES_ROOT 必須與主機 aiuse 的 ~/.ai-profiles 一致")
+	}
+	if fi, err := os.Lstat(expected); err == nil && !fi.IsDir() {
+		return "", fmt.Errorf("Antigravity profile 根目錄必須是實體目錄")
+	} else if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return expected, nil
+}
+
 // ErrToolNotFound 表示直接模式下找不到 claude／codex 執行檔。
 var ErrToolNotFound = errors.New("tool not found")
 
@@ -117,9 +137,14 @@ var ErrToolNotFound = errors.New("tool not found")
 // 有設 DC_CLAUDE_BIN／DC_CODEX_BIN 就只認那一個（必須是絕對路徑、可執行）；否則依序在 SessionPath 的絕對目錄找同名檔。
 // 用 SessionPath 而不是服務自己的 PATH：session 內看到的 PATH 就是這份，兩邊找到的才會是同一個執行檔。
 func (c Config) ToolBin(tool string) (string, error) {
-	override := c.ClaudeBin
-	if tool == "codex" {
+	var override string
+	switch tool {
+	case "claude":
+		override = c.ClaudeBin
+	case "codex":
 		override = c.CodexBin
+	default:
+		return "", fmt.Errorf("%w: 工具 %q 無法直接啟動", ErrToolNotFound, tool)
 	}
 	if override != "" {
 		if filepath.IsAbs(override) && isExecutableFile(override) {

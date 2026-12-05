@@ -169,7 +169,9 @@ a.srow-main:focus-visible { outline: 2px solid var(--focus); outline-offset: -2p
 .light-question { background: var(--orange); }
 .light-working { background: var(--blue); }
 .light-done { background: var(--green); }
-.light-idle, .light-ended { background: var(--gray); }
+.light-idle, .light-ended, .light-initializing, .light-authenticating, .light-cancelled { background: var(--gray); }
+.light-reviewing { background: var(--blue); }
+.light-error { background: var(--red); }
 /* 未知：不能像閒置的灰實心，也不能像等你的紅橙（A3）。 */
 .light.light-unknown { background: transparent; color: var(--muted); border: 1px dashed var(--muted); }
 .light.light-readonly { background: transparent; color: var(--orange); border: 1px dashed var(--orange); }

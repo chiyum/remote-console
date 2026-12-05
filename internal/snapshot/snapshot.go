@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -234,10 +235,16 @@ func (c *Collector) collect(ctx context.Context) (Snapshot, []Card, bool) {
 	panes, _ := tmux.ListPanes(ctx, c.tmux)
 	alive := map[string]bool{}
 	paneSession := map[string]string{}
+	paneAlive := map[string]string{}
+	host, _ := os.Hostname()
+	agyRoot, _ := c.cfg.AgyProfilesRoot()
 	paneTTYs := map[string]bool{}
 	for _, p := range panes {
 		alive[p.ID] = true
 		paneSession[p.ID] = p.Session
+		if !p.Dead {
+			paneAlive[p.ID] = p.PID
+		}
 		if p.TTY != "" {
 			paneTTYs[p.TTY] = true
 		}
@@ -268,6 +275,21 @@ func (c *Collector) collect(ctx context.Context) (Snapshot, []Card, bool) {
 			continue
 		}
 		card := Card{Session: s}
+		if s.Tool == "agy" || s.Managed == "agy-direct-v1" || strings.HasPrefix(s.Name, "aiuse-agy-") {
+			if agyRoot == "" || !s.IsManagedAgy() || paneSession[s.AgyPane] != s.Name || paneAlive[s.AgyPane] != s.AgyPID ||
+				validate.Profile(agyRoot, "agy", s.Profile) != nil {
+				continue
+			}
+			if s.AgyPaneIsActive() {
+				card.TermURL = "/term/?arg=" + s.Name
+			}
+			card.Status = loadAgyStatus(agyRoot, host, s, time.Now())
+			if card.Status != nil && card.Status.SessionID != "" {
+				card.ResumeCommand = sessionmeta.ResumeCommand("agy", s.Profile, card.Status.SessionID)
+			}
+			snap.Sessions = append(snap.Sessions, card)
+			continue
+		}
 		if validate.SessionName(s.Name) {
 			card.TermURL = "/term/?arg=" + s.Name
 		}
@@ -310,6 +332,12 @@ func (c *Collector) collect(ctx context.Context) (Snapshot, []Card, bool) {
 	c.applyMeta(ctx, snap.Sessions, listOK)
 	var badState []string
 	snap.Tasks, badState = tasks.LoadTasks(filepath.Join(c.cfg.ClaudeHome, "state"), c.cfg.ClaudeHome)
+	if agyRoot != "" {
+		if agy := loadAgyTasks(agyRoot, host); len(agy) > 0 {
+			snap.Tasks = append(snap.Tasks, agy...)
+			tasks.Sort(snap.Tasks)
+		}
+	}
 	for _, b := range badState {
 		snap.Errors = append(snap.Errors, "state 檔解析失敗（未修改）："+b)
 	}
@@ -334,7 +362,7 @@ func (c *Collector) applyMeta(ctx context.Context, cards []Card, listOK bool) {
 			card.MetaKey = fmt.Sprintf("proc:%d:%d", card.Process.PID, card.Process.Started.Unix())
 		} else {
 			card.MetaKey = "tmux:" + card.Name
-			if card.Status != nil {
+			if card.Status != nil && card.Tool != "agy" {
 				sid = card.Status.SessionID
 			}
 			// 還沒收到 hook（剛 --resume 回來）時改從 sessions/<pid>.json 找，暱稱才能立刻帶回。
@@ -357,7 +385,7 @@ func (c *Collector) applyMeta(ctx context.Context, cards []Card, listOK bool) {
 			}
 		}
 		alive[card.MetaKey] = true
-		if card.Profile != "" && (card.Managed != "" || card.Process != nil) {
+		if card.Tool != "agy" && card.Profile != "" && (card.Managed != "" || card.Process != nil) {
 			card.ResumeCommand = sessionmeta.ResumeCommand(card.Tool, card.Profile, sid)
 		}
 		if c.meta == nil {

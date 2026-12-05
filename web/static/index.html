@@ -53,10 +53,12 @@
               <legend>工具</legend>
               <label><input type="radio" name="tool" value="claude" checked> Claude</label>
               <label><input type="radio" name="tool" value="codex"> Codex</label>
+              <label id="agy-tool" hidden><input type="radio" name="tool" value="agy"> Gemini</label>
             </fieldset>
             <label class="row" id="profile-row">Profile
               <select name="profile" id="profile-select" required></select>
             </label>
+            <p id="agy-login" class="small muted" hidden></p>
             <details id="dir-details">
               <summary>指定目錄（進階，預設 ~）</summary>
               <input name="dir" id="dir-input" placeholder="~/Documents/GitHub/..." autocomplete="off" autocapitalize="off" spellcheck="false">

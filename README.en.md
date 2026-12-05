@@ -152,3 +152,10 @@ scripts/check.sh        # gofmt, vet, tests, shell syntax
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Gemini profiles
+
+Install the pinned official Antigravity CLI and keep the matching `aiuse` and `agy-profile.py` scripts side by side.
+From the host terminal, run `aiuse agy <profile> init` and `aiuse agy <profile> login`. Sign in separately on each host.
+Select **Gemini** and a registered profile on the paired dashboard. The Sessions tab opens or reconnects to the managed terminal.
+Use the matching version of `scripts/ttyd-attach.sh` for pane identity checks. See [ADR 0011](docs/adr/0011-antigravity-multi-profile-sessions.md).

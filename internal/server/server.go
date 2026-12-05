@@ -252,6 +252,10 @@ func (s *Server) handleTerm() func(http.ResponseWriter, *http.Request, Identity)
 				http.Error(w, "session 不存在或名稱不合法", http.StatusBadRequest)
 				return
 			}
+			if strings.HasPrefix(args[0], "aiuse-agy-") && !s.agyAttachable(r.Context(), args[0]) {
+				http.Error(w, "Antigravity session 已失效，請由清單重新選取", http.StatusBadRequest)
+				return
+			}
 		}
 		// 不把 tailscale 身分 header 帶進 ttyd（它不需要）。
 		r.Header.Del("Tailscale-User-Login")
@@ -364,14 +368,16 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 //   - "aiuse"：設定的 aiuse 存在且可執行，列出 ~/.ai-profiles 底下的 profile。
 //   - "direct"：沒有 aiuse，網頁直接開 claude／codex，不使用 profile（兩個清單一律空）。
 type ProfilesResponse struct {
-	Mode   string   `json:"mode"`
-	Claude []string `json:"claude"`
-	Codex  []string `json:"codex"`
+	Mode          string   `json:"mode"`
+	Claude        []string `json:"claude"`
+	Codex         []string `json:"codex"`
+	Agy           []string `json:"agy"`
+	AgyNeedsLogin []string `json:"agyNeedsLogin"`
 }
 
 func profilesResponse(cfg config.Config) ProfilesResponse {
 	if !cfg.AiuseAvailable() {
-		return ProfilesResponse{Mode: "direct", Claude: []string{}, Codex: []string{}}
+		return ProfilesResponse{Mode: "direct", Claude: []string{}, Codex: []string{}, Agy: []string{}, AgyNeedsLogin: []string{}}
 	}
 	orEmpty := func(v []string) []string {
 		if v == nil {
@@ -379,11 +385,41 @@ func profilesResponse(cfg config.Config) ProfilesResponse {
 		}
 		return v
 	}
+	root, err := cfg.AgyProfilesRoot()
+	var agy []string
+	if err == nil {
+		agy = orEmpty(validate.ListProfiles(root, "agy"))
+	}
+	needsLogin := []string{}
+	for _, profile := range agy {
+		if !validate.AgyCredentialPresent(root, profile) {
+			needsLogin = append(needsLogin, profile)
+		}
+	}
 	return ProfilesResponse{
+		Agy: agy, AgyNeedsLogin: needsLogin,
 		Mode:   "aiuse",
 		Claude: orEmpty(validate.ListProfiles(cfg.ProfilesRoot, "claude")),
 		Codex:  orEmpty(validate.ListProfiles(cfg.ProfilesRoot, "codex")),
 	}
+}
+
+func (s *Server) agyAttachable(ctx context.Context, name string) bool {
+	root, err := s.Cfg.AgyProfilesRoot()
+	if err != nil {
+		return false
+	}
+	sessions, err := tmux.ListSessions(ctx, s.Tmux)
+	if err != nil {
+		return false
+	}
+	for _, session := range sessions {
+		if session.Name == name && session.IsManagedAgy() &&
+			validate.Profile(root, "agy", session.Profile) == nil {
+			return session.CheckAgyPane(ctx, s.Tmux)
+		}
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -18,13 +18,17 @@ import (
 
 // Task 是一個 state 檔的摘要。
 type Task struct {
-	File       string             `json:"file"`
-	Task       string             `json:"task"`
-	Status     string             `json:"status"`
-	NextAction string             `json:"nextAction"`
-	Acceptance string             `json:"acceptance,omitempty"`
-	Progress   *progress.Progress `json:"progress,omitempty"`
-	UpdatedAt  time.Time          `json:"updatedAt"`
+	Tool         string             `json:"tool,omitempty"`
+	Profile      string             `json:"profile,omitempty"`
+	Host         string             `json:"host,omitempty"`
+	Conversation string             `json:"conversationId,omitempty"`
+	File         string             `json:"file"`
+	Task         string             `json:"task"`
+	Status       string             `json:"status"`
+	NextAction   string             `json:"nextAction"`
+	Acceptance   string             `json:"acceptance,omitempty"`
+	Progress     *progress.Progress `json:"progress,omitempty"`
+	UpdatedAt    time.Time          `json:"updatedAt"`
 }
 
 // Watchdog 是看門狗心跳：watchdog.log 最後一行時間與 .last-sweep 的 mtime。
@@ -73,14 +77,18 @@ func LoadTasks(stateDir, claudeHome string) ([]Task, []string) {
 		}
 		out = append(out, t)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		ri, rj := rank(out[i].Status), rank(out[j].Status)
+	Sort(out)
+	return out, bad
+}
+
+func Sort(list []Task) {
+	sort.SliceStable(list, func(i, j int) bool {
+		ri, rj := rank(list[i].Status), rank(list[j].Status)
 		if ri != rj {
 			return ri < rj
 		}
-		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+		return list[i].UpdatedAt.After(list[j].UpdatedAt)
 	})
-	return out, bad
 }
 
 func rank(s string) int {

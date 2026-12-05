@@ -50,7 +50,12 @@ type Session struct {
 	Ready string `json:"-"`
 	// LaunchToken 是 aiuse 替遠端工作台代建時寫的 @aiuse_launch_token（＝helper dc-launch-<token> 的 token）；
 	// 同時開兩個 Codex session 時靠它認領自己那個，不送前端。
-	LaunchToken string `json:"-"`
+	LaunchToken   string `json:"-"`
+	AgyPane       string `json:"-"`
+	AgyRun        string `json:"-"`
+	AgyPID        string `json:"-"`
+	ManagedName   string `json:"-"`
+	ManagedSchema string `json:"-"`
 	// DCNickname／DCTitle 是 dev-console 為了 iTerm2 tab 標題寫的副本（@dc_nickname／@dc_title），
 	// 權威資料在 sessionmeta；只用來判斷 tmux 端要不要補設，不送前端。
 	DCNickname string `json:"-"`
@@ -70,10 +75,35 @@ type Pane struct {
 	Dead    bool   `json:"dead"`
 	// TTY 是 pane 的終端機（/dev/ttysNNN）；用來排除「其實在 tmux 裡」的程序，不送前端。
 	TTY string `json:"-"`
+	PID string `json:"-"`
 }
 
-const sessionFmt = "#{session_id}\t#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{@aiuse_managed}\t#{@aiuse_profile}\t#{@aiuse_tool}\t#{session_windows}\t#{@aiuse_ready}\t#{@aiuse_launch_token}\t#{@dc_nickname}\t#{@dc_title}\t#{@dc_created}"
-const paneFmt = "#{session_name}\t#{pane_id}\t#{&&:#{pane_active},#{window_active}}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_dead}\t#{pane_tty}"
+const sessionFmt = "#{session_id}\t#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{@aiuse_managed}\t#{@aiuse_profile}\t#{@aiuse_tool}\t#{session_windows}\t#{@aiuse_ready}\t#{@aiuse_launch_token}\t#{@dc_nickname}\t#{@dc_title}\t#{@dc_created}\t#{@aiuse_agy_pane}\t#{@aiuse_agy_run}\t#{@aiuse_name}\t#{@aiuse_schema}\t#{@aiuse_agy_pid}"
+
+var agyRunRe = regexp.MustCompile(`^[0-9a-f]{24}$`)
+var agyProfileRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$`)
+var agySuffixRe = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{24}$`)
+var agyPanePID = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+var agyPaneRe = regexp.MustCompile(`^%[0-9]{1,9}$`)
+
+func (s Session) IsManagedAgy() bool {
+	suffix, ok := strings.CutPrefix(s.Name, "aiuse-agy-"+s.Profile+"-")
+	return ok && IsSessionID(s.ID) && s.Managed == "agy-direct-v1" && s.Tool == "agy" && s.Ready == "1" &&
+		s.ManagedSchema == "1" && s.ManagedName == s.Name && agyProfileRe.MatchString(s.Profile) &&
+		agyPaneRe.MatchString(s.AgyPane) && agyRunRe.MatchString(s.AgyRun) && agyPanePID.MatchString(s.AgyPID) &&
+		agySuffixRe.MatchString(suffix) && strings.HasSuffix(suffix, "-"+s.AgyRun)
+}
+
+func (s Session) AgyPaneIsActive() bool {
+	return s.ActivePane != nil && s.ActivePane.ID == s.AgyPane && s.ActivePane.PID == s.AgyPID && !s.ActivePane.Dead
+}
+
+func (s Session) CheckAgyPane(ctx context.Context, r Runner) bool {
+	out, err := r.Run(ctx, "display-message", "-p", "-t", s.ID+":", "#{session_id}:#{pane_id}:#{pane_dead}:#{pane_pid}")
+	return err == nil && strings.TrimSpace(out) == s.ID+":"+s.AgyPane+":0:"+s.AgyPID
+}
+
+const paneFmt = "#{session_name}\t#{pane_id}\t#{&&:#{pane_active},#{window_active}}\t#{pane_current_command}\t#{pane_current_path}\t#{pane_dead}\t#{pane_tty}\t#{pane_pid}"
 
 // noServer 判斷「tmux server 沒在跑」，這不是錯誤，只是沒有 session。
 func noServer(err error) bool {
@@ -141,6 +171,9 @@ func ParseSessions(out string) []Session {
 		if len(f) >= 14 {
 			s.DCCreated = f[13]
 		}
+		if len(f) >= 19 {
+			s.AgyPane, s.AgyRun, s.ManagedName, s.ManagedSchema, s.AgyPID = f[14], f[15], f[16], f[17], f[18]
+		}
 		res = append(res, s)
 	}
 	return res
@@ -157,6 +190,9 @@ func ParsePanes(out string) []Pane {
 		p := Pane{Session: f[0], ID: f[1], Active: f[2] == "1", Command: f[3], Path: f[4], Dead: f[5] == "1"}
 		if len(f) >= 7 {
 			p.TTY = f[6]
+		}
+		if len(f) >= 8 {
+			p.PID = f[7]
 		}
 		res = append(res, p)
 	}
@@ -351,6 +387,27 @@ func SendWebKey(ctx context.Context, r Runner, sessionID, webKey string) error {
 	}
 	_, err := r.Run(ctx, "send-keys", "-t", sessionID, key)
 	return err
+}
+
+// Agy 判斷與操作由同一次 tmux 伺服器指令完成，無法送入被切換或重建的 pane。
+func agyPaneCondition(s Session) string {
+	return "#{==:#{session_id}:#{pane_id}:#{pane_dead}:#{pane_pid}," + s.ID + ":" + s.AgyPane + ":0:" + s.AgyPID + "}"
+}
+
+func SendAgyWebKey(ctx context.Context, r Runner, s Session, webKey string) error {
+	key, ok := WebKey(webKey)
+	if !ok || !s.IsManagedAgy() || !IsSessionID(s.ID) {
+		return ErrScrollStateChanged
+	}
+	plan := &ScrollPlan{Cond: agyPaneCondition(s), Cmds: "send-keys -t " + s.AgyPane + " " + key}
+	out, err := r.Run(ctx, AtomicScrollArgs(s.ID, plan)...)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != scrollOKMark {
+		return ErrScrollStateChanged
+	}
+	return nil
 }
 
 // 捲動動作（ADR 0009）：按鍵列的 ▲／▼ 用翻頁，手機手指滑動用逐列。只有這 4 個，不接受任意字串。
@@ -552,6 +609,17 @@ func AtomicScrollArgs(sessionID string, plan *ScrollPlan) []string {
 // SendScroll 對 session id（$N）的作用中 pane 捲動；目標規則同 SendWebKey。回傳實際用的方式（寫 log 用）。
 // 先讀 pane 旗標選送法，再以 AtomicScrollArgs 一次呼叫「重新判斷＋送出」；tmux 回 skip 時回 ErrScrollStateChanged。
 func SendScroll(ctx context.Context, r Runner, sessionID, action string, count int) (string, error) {
+	return sendScroll(ctx, r, sessionID, action, count, nil)
+}
+
+func SendAgyScroll(ctx context.Context, r Runner, s Session, action string, count int) (string, error) {
+	if !s.IsManagedAgy() || !IsSessionID(s.ID) {
+		return "", ErrScrollStateChanged
+	}
+	return sendScroll(ctx, r, s.ID, action, count, &s)
+}
+
+func sendScroll(ctx context.Context, r Runner, sessionID, action string, count int, agy *Session) (string, error) {
 	if !sessionIDRe.MatchString(sessionID) {
 		return "", fmt.Errorf("tmux session id 格式不合法：%q", sessionID)
 	}
@@ -567,12 +635,18 @@ func SendScroll(ctx context.Context, r Runner, sessionID, action string, count i
 	if err != nil {
 		return "", err
 	}
+	if agy != nil && st.PaneID != agy.AgyPane {
+		return "", ErrScrollStateChanged
+	}
 	plan, err := PlanScroll(st, action, n)
 	if err != nil {
 		return "", err
 	}
 	if plan == nil {
 		return "noop", nil
+	}
+	if agy != nil {
+		plan.Cond = allOf(plan.Cond, agyPaneCondition(*agy))
 	}
 	res, err := r.Run(ctx, AtomicScrollArgs(sessionID, plan)...)
 	if err != nil {

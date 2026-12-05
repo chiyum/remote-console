@@ -455,3 +455,16 @@ kill "$WEB_PID"
 ## 授權
 
 MIT，見 [LICENSE](LICENSE)。
+
+## Gemini 多帳號
+
+Gemini 選項由具多帳號轉接的 aiuse 啟動官方 Antigravity CLI。先在主機終端機用
+`aiuse agy <profile> init` 建帳號，再用 `aiuse agy <profile> login` 完成 Google OAuth。每台工作台在自己的主機登入。
+回工作台選 Gemini 與 profile 後即可開啟終端機，從 Session 清單也可接回同一個受管理的 tmux session。
+有開啟的對話 ID 時，詳情提供恢復指令。非互動 CLI（如查 models／usage）沿用本機終端機。
+
+部署需提供同版 `aiuse` 和相鄰的 `agy-profile.py`，以及官方 1.5.24。使用既有的 aiuse 路徑及 profile root。
+Go collector 於輪詢時讀取 profile 下 `workflow/live` 的狀態，每筆須與主機、帳號、此次建立的 session 和 pane 相符。
+檔案只含識別和狀態。逾兩分鐘未收到有效事件顯示「未知」。任務由所選 profile 的 `workflow/state/` 提供，並核對本地 conversation。
+啟用本功能時使用同 repo 版本的 `scripts/ttyd-attach.sh`。沿用原有配對與瀏覽器授權。
+完整資料及驗法見 [ADR 0011](docs/adr/0011-antigravity-multi-profile-sessions.md)。

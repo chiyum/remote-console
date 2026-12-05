@@ -12,11 +12,16 @@ const LIGHT_TEXT = {
   done: "做完",
   idle: "等你輸入",
   ended: "已結束",
+  reviewing: "審查中",
+  authenticating: "登入中",
+  initializing: "啟動中",
+  error: "錯誤",
+  cancelled: "已取消",
 };
 // 「未知」與「唯讀」不是 hook 回報的狀態，是前端依卡片種類推得的徽章，不放進 LIGHT_TEXT（那是 hook 狀態的對照表）。
 const DERIVED_TEXT = { unknown: "未知", readonly: "唯讀" };
 const STATUS_TEXT = { awaiting_user: "等你決定", running: "進行中", reported: "已回報", awaiting_next_batch: "等下一批", done: "完成" };
-const TOOL_TEXT = { claude: "Claude", codex: "Codex" };
+const TOOL_TEXT = { claude: "Claude", codex: "Codex", agy: "Gemini" };
 const ALERT_STATES = new Set(["waiting_permission", "question"]);
 
 /** 建立元素的小工具：el("div", {class: "x"}, child...)；字串子節點一律當純文字。 */
@@ -190,7 +195,7 @@ let needMe = false;
 function rowState(c) {
   if (c.status?.state) return c.status.state;
   if (c.process) return "readonly";
-  if (c.tool === "claude" || c.tool === "codex") return "unknown";
+  if (TOOL_TEXT[c.tool]) return "unknown";
   return "";
 }
 
@@ -373,7 +378,7 @@ function updateRow(r, vm) {
   const showReply = vm.sum.from === "status" && !!t?.lastText;
   setHidden(r.reply, !showReply);
   setText(r.reply, showReply ? t.lastText : "");
-  const note = p ? "不在 tmux（只能看，不能從網頁操作）" : !c.termUrl ? "名稱含特殊字元，無法從網頁開啟" : "";
+  const note = p ? "不在 tmux（只能看，不能從網頁操作）" : !c.termUrl ? (c.tool === "agy" ? "請在主機切回 Gemini 的原始窗格" : "名稱含特殊字元，無法從網頁開啟") : "";
   setHidden(r.note, !note);
   setText(r.note, note);
   setHidden(r.hint, !p);
@@ -722,7 +727,7 @@ function updateTask(n, t) {
   setAttr(n.node, "data-status", t.status || "");
   setAttr(n.badge, "class", `badge status-${t.status}`);
   setText(n.badge, STATUS_TEXT[t.status] ? `${STATUS_TEXT[t.status]}（${t.status}）` : t.status || "?");
-  setText(n.name, t.task);
+  setText(n.name, t.tool === "agy" ? `${t.task} · Gemini / ${t.profile}` : t.task);
   setHidden(n.progress, !t.progress);
   setText(n.progress, t.progress ? `驗收 ${t.progress.verified}/${t.progress.items}` : "");
   setText(n.time, ago(t.updatedAt));
@@ -963,7 +968,7 @@ $("#ttyd").addEventListener("click", () => setTab("system"));
 
 // ---- 新開 session ----
 // mode：aiuse＝多 profile（顯示 profile 選單）；direct＝這台沒有 aiuse，直接開 claude／codex，不顯示 profile 選單。
-let profiles = { mode: "aiuse", claude: [], codex: [] };
+let profiles = { mode: "aiuse", claude: [], codex: [], agy: [], agyNeedsLogin: [] };
 const form = $("#launch-form");
 const isDirect = () => profiles.mode === "direct";
 
@@ -973,7 +978,23 @@ function fillProfiles() {
   // 直接模式整列隱藏並取消必填，否則空的 select 會擋住送出。
   $("#profile-row").hidden = isDirect();
   sel.required = !isDirect();
+  const selected = sel.value;
   sel.replaceChildren(...(isDirect() ? [] : profiles[tool] || []).map((p) => el("option", { value: p }, p)));
+  if (Array.from(sel.options).some((p) => p.value === selected)) sel.value = selected;
+  updateAgyLogin();
+}
+
+function updateAgyLogin() {
+  const isAgy = form.tool.value === "agy";
+  const profile = form.profile.value;
+  const hint = $("#agy-login");
+  const message = !isAgy ? "" : !profile
+    ? "請在主機用 aiuse agy <profile> init 新增帳號，再執行 login。"
+    : profiles.agyNeedsLogin.includes(profile)
+      ? `請在主機執行 aiuse agy ${profile} login 完成 Google 登入。`
+      : "";
+  setText(hint, message);
+  setHidden(hint, !message);
 }
 
 /** 開關新開表單：展開時切換鈕改成次要樣式（此時表單內的「開始」才是主要動作）。 */
@@ -990,6 +1011,7 @@ function setLaunchOpen(open) {
 $("#launch-toggle").addEventListener("click", () => setLaunchOpen($("#launch-panel").hidden));
 form.addEventListener("change", (e) => {
   if (e.target.name === "tool") fillProfiles();
+  if (e.target.name === "profile") updateAgyLogin();
 });
 
 /** 提早結束結果（A9）：最後畫面一律 textContent、保留原始換行與空白、不自動消失。 */
@@ -999,7 +1021,7 @@ function showLaunchFailure(body, data) {
   $("#exit-code").textContent = Number.isInteger(data.exitCode) ? `結束碼 ${data.exitCode}` : "結束碼不明";
   const screen = $("#exit-screen");
   const text = String(data.lastScreen || "").replace(/\s+$/, "");
-  screen.textContent = text || "（沒有輸出）";
+  screen.textContent = text || (body.tool === "agy" ? data.error : "（沒有輸出）");
   screen.classList.toggle("muted", !text);
   $("#launch-result").hidden = false;
   $("#exit-title").focus();
@@ -1092,7 +1114,8 @@ async function init() {
     }
     $("#who").textContent = `${who.login}（${who.via}）`;
     const p = await fetch("/api/profiles").then((r) => (r.ok ? r.json() : null));
-    if (p) profiles = { mode: p.mode || "aiuse", claude: p.claude || [], codex: p.codex || [] };
+    if (p) profiles = { ...profiles, ...p };
+    $("#agy-tool").hidden = isDirect() || !p || !Array.isArray(p.agy);
     fillProfiles();
     refreshTtyd();
     setInterval(refreshTtyd, 30000);

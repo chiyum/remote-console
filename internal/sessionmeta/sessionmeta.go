@@ -389,6 +389,10 @@ func ResumeCommand(tool, profile, sessionID string) string {
 		return "aiuse claude " + profile + " --resume"
 	case "codex":
 		return "aiuse codex " + profile + " resume"
+	case "agy":
+		if claudeSessionIDRe.MatchString(sessionID) {
+			return "aiuse agy " + profile + " --conversation " + sessionID
+		}
 	}
 	return ""
 }

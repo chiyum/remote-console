@@ -12,3 +12,4 @@
 | [0008](0008-standalone-repo-dual-protocol-direct-mode.md) | 抽成獨立 repo；Codex 認領同時相容有／無 token 兩代 aiuse（同 profile 串行化）；沒有 aiuse 的直接模式 | 已採用 |
 | [0009](0009-terminal-scroll-by-pane-state.md) | 手機終端機捲動：後端依 pane 狀態送翻頁鍵、SGR 滾輪或 tmux copy-mode；新增白名單捲動 API 與手指滑動 | 已採用（延伸 0005） |
 | [0010](0010-home-tabs-compact-rows-in-place-update-codex-survive-check.md) | 主頁改成三分頁＋精簡列＋依 ID 就地更新、終端機頁「← 清單」；新開 Codex 認領後觀察 4 秒，提早結束回最後畫面與結束碼 | 已採用（延伸 0003、0004、0005、0008） |
+| [0011](0011-antigravity-multi-profile-sessions.md) | Antigravity 多帳號與終端機身分 | 已採用 |

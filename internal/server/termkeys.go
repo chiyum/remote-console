@@ -41,13 +41,23 @@ func (s *Server) handleKeys(w http.ResponseWriter, r *http.Request, id Identity)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session 名稱不合法"})
 		return
 	}
-	sid, ok := s.resolveSessionID(w, r, req.Session)
+	session, ok := s.resolveSession(w, r, req.Session)
 	if !ok {
 		return
 	}
-	if err := tmux.SendWebKey(r.Context(), s.Tmux, sid, req.Key); err != nil {
+	var err error
+	if session.Tool == "agy" {
+		err = tmux.SendAgyWebKey(r.Context(), s.Tmux, session, req.Key)
+	} else {
+		err = tmux.SendWebKey(r.Context(), s.Tmux, session.ID, req.Key)
+	}
+	if errors.Is(err, tmux.ErrScrollStateChanged) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Gemini 終端機已切換或結束"})
+		return
+	}
+	if err != nil {
 		// tmux 的錯誤訊息只寫 log，不回給前端。
-		log.Printf("[keys] %s 送 %s 到 %s(%s) 失敗：%v", id.Login, req.Key, req.Session, sid, err)
+		log.Printf("[keys] %s 送 %s 到 %s(%s) 失敗：%v", id.Login, req.Key, req.Session, session.ID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "送出按鍵失敗"})
 		return
 	}
@@ -56,20 +66,29 @@ func (s *Server) handleKeys(w http.ResponseWriter, r *http.Request, id Identity)
 
 // resolveSessionID 以當下 list-sessions 精確同名取 session id（$N）；找不到或查詢失敗時已寫好回應並回 false。
 // 呼叫前必須先用 validate.SessionName 擋掉 tmux target 語法。
-func (s *Server) resolveSessionID(w http.ResponseWriter, r *http.Request, name string) (string, bool) {
+func (s *Server) resolveSession(w http.ResponseWriter, r *http.Request, name string) (tmux.Session, bool) {
 	sessions, err := tmux.ListSessions(r.Context(), s.Tmux)
 	if err != nil {
 		log.Printf("[keys] list-sessions 失敗：%v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "查詢 tmux 失敗"})
-		return "", false
+		return tmux.Session{}, false
 	}
 	for _, sess := range sessions {
-		if sess.Name == name {
-			return sess.ID, true
+		if sess.Name != name {
+			continue
 		}
+		if sess.Tool == "agy" || strings.HasPrefix(name, "aiuse-agy-") {
+			root, err := s.Cfg.AgyProfilesRoot()
+			if err != nil || !sess.IsManagedAgy() || !sess.AgyPaneIsActive() ||
+				validate.Profile(root, "agy", sess.Profile) != nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "Gemini 終端機已切換或結束"})
+				return tmux.Session{}, false
+			}
+		}
+		return sess, true
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到這個 session（可能已結束）"})
-	return "", false
+	return tmux.Session{}, false
 }
 
 // ScrollRequest 是終端機頁捲動的輸入：action 只收 4 個白名單動作，count 是逐列的列數（翻頁省略或 1）。
@@ -99,11 +118,17 @@ func (s *Server) handleScroll(w http.ResponseWriter, r *http.Request, id Identit
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "session 名稱不合法"})
 		return
 	}
-	sid, ok := s.resolveSessionID(w, r, req.Session)
+	session, ok := s.resolveSession(w, r, req.Session)
 	if !ok {
 		return
 	}
-	method, err := tmux.SendScroll(r.Context(), s.Tmux, sid, req.Action, n)
+	var method string
+	var err error
+	if session.Tool == "agy" {
+		method, err = tmux.SendAgyScroll(r.Context(), s.Tmux, session, req.Action, n)
+	} else {
+		method, err = tmux.SendScroll(r.Context(), s.Tmux, session.ID, req.Action, n)
+	}
 	if errors.Is(err, tmux.ErrScrollUnsupported) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "這個畫面不支援這種捲動"})
 		return
@@ -113,7 +138,7 @@ func (s *Server) handleScroll(w http.ResponseWriter, r *http.Request, id Identit
 		return
 	}
 	if err != nil {
-		log.Printf("[keys] %s 捲動 %s×%d 到 %s(%s) 失敗（%s）：%v", id.Login, req.Action, n, req.Session, sid, method, err)
+		log.Printf("[keys] %s 捲動 %s×%d 到 %s(%s) 失敗（%s）：%v", id.Login, req.Action, n, req.Session, session.ID, method, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "捲動失敗"})
 		return
 	}

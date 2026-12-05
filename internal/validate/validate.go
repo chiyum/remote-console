@@ -32,10 +32,10 @@ func invalidf(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrInvalid, fmt.Sprintf(format, a...))
 }
 
-// Tool 只接受 claude 與 codex。
+// Tool 驗證工作台支援的 CLI。
 func Tool(tool string) error {
-	if tool != "claude" && tool != "codex" {
-		return invalidf("工具只能是 claude 或 codex")
+	if tool != "claude" && tool != "codex" && tool != "agy" {
+		return invalidf("不支援的工具")
 	}
 	return nil
 }
@@ -45,7 +45,7 @@ func Profile(root, tool, name string) error {
 	if err := Tool(tool); err != nil {
 		return err
 	}
-	if !profileRe.MatchString(name) || reservedProfiles[strings.ToLower(name)] {
+	if !profileNameForTool(tool, name) {
 		return invalidf("profile 名稱不合法")
 	}
 	fi, err := os.Lstat(filepath.Join(root, tool, name))
@@ -63,17 +63,45 @@ func Profile(root, tool, name string) error {
 
 // ListProfiles 列出 <root>/<tool>/ 底下合法的 profile 名稱（與 Profile 同一套規則）。
 func ListProfiles(root, tool string) []string {
-	entries, err := os.ReadDir(filepath.Join(root, tool))
+	if Tool(tool) != nil {
+		return nil
+	}
+	dir := filepath.Join(root, tool)
+	if tool == "agy" {
+		fi, err := os.Lstat(dir)
+		if err != nil || !fi.IsDir() {
+			return nil
+		}
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
 	var out []string
 	for _, e := range entries {
-		if e.IsDir() && profileRe.MatchString(e.Name()) && !reservedProfiles[strings.ToLower(e.Name())] {
+		if e.IsDir() && profileNameForTool(tool, e.Name()) {
 			out = append(out, e.Name())
 		}
 	}
 	return out
+}
+
+func profileNameForTool(tool, name string) bool {
+	return profileRe.MatchString(name) && !reservedProfiles[strings.ToLower(name)] && (tool != "agy" || len(name) <= 48)
+}
+
+// AgyCredentialPresent 只確認該帳號有本機憑證檔，由 aiuse 與 Google 判定是否可用。
+func AgyCredentialPresent(root, profile string) bool {
+	if Profile(root, "agy", profile) != nil {
+		return false
+	}
+	data := filepath.Join(root, "agy", profile, "antigravity-cli")
+	dir, err := os.Lstat(data)
+	if err != nil || !dir.IsDir() {
+		return false
+	}
+	fi, err := os.Lstat(filepath.Join(data, "antigravity-oauth-token"))
+	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm() == 0o600 && fi.Size() > 0
 }
 
 // Dir 把使用者輸入的工作目錄解析成實際路徑：空字串與 "~" 代表 home，"~/x" 展開；
