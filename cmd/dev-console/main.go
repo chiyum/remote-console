@@ -57,7 +57,7 @@ func main() {
 	h := hub.New()
 	hooks := hookstore.New(filepath.Join(cfg.DataDir, "hooks-state.json"))
 	collector := snapshot.New(cfg, runner, hooks, h.Publish)
-	collector.SetTmuxStarter(runner.Bootstrap().Ensure)
+	collector.SetTmuxStarter(runner.Bootstrap(cfg.DataDir).Ensure)
 	// 不在 tmux 的既有 aiuse session 以唯讀卡片顯示（ADR 0003）。
 	collector.SetProcScanner(procscan.New(cfg.ProfilesRoot))
 	// 暱稱與封存紀錄：存在 DataDir（0700）底下的 0600 檔，session 被結束後仍留著（已封存區、--resume 帶回暱稱）。

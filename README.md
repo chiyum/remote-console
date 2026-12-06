@@ -125,7 +125,7 @@ scripts/artifact.sh apply "$SHA_A" "$CURRENT_SHA" --offline
 
 `apply` 只換成品，檢查 launchd web 已卸載、UI 和 hook port 無連線，狀態未知會保留現用檔。由操作者在同一維護時段重新啟用 web，從原入口用新簽章身分開新工作階段。在 macOS 正常介面完成首次授權後，實測所需的 TCC 權限。要回到上一個通過驗簽的正式版本，用 `scripts/artifact.sh restore "$PREVIOUS_SHA" "$CURRENT_SHA" --offline`，離線條件相同。遷移前的 ad-hoc 備份另行保存。
 
-冷啟時由工作台先建立原本的 tmux server，已啟用的 Remote Control 常駐器會等 server 就緒再開工作階段。受控更新若已配置常駐器，請在同一維護時段更新既有的 `rc-keeper.sh`。已運行的 tmux server 保留原有程序歸責與設定。背景啟動檢查會保留無法辨認的 socket 並記錄原因，供維運查核。
+冷啟時由工作台先建立原本的 tmux server，已啟用的 Remote Control 常駐器會等 server 就緒再開工作階段。受控更新若已配置常駐器，請在同一維護時段更新既有的 `rc-keeper.sh`。工作台在私人資料目錄記錄自己建立的 server，web 更新後仍可恢復身分相符、已確認退出的 server。已運行的 tmux server 保留原有程序歸責與設定。背景啟動檢查會保留無法辨認的 socket 並記錄原因，供維運查核。
 
 配置政策後，真家目錄的全量 `install.sh` 會指引到此窄更新入口。隔離的 `TARGET_HOME` 可用 `DC_SIGNED_ARTIFACT` 與 `DC_SIGNED_ARTIFACT_SHA256` 產檔測試，使用相同的簽章檢查，並略過 hooks。若已簽署的主機遺失政策，先從可信備份還原。
 

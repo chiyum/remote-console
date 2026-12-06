@@ -20,7 +20,9 @@ macOS 的 ad-hoc designated requirement（DR）會隨檔案內容變動。工作
 
 ## tmux 伺服器啟動順序
 
-tmux 子程序的 TCC 歸責也受 server 啟動來源影響。工作台的背景初始化與既有輪詢會檢查原本的 socket，確認缺少 socket 時啟動 server。只有以本次標記啟動的 server 會保持運作等待工作階段。已運行或搶先建立的 server 保留其原有設定與歸責。輪詢只接手本次工作台建立、已確認退出且仍為同一檔案的遺留 socket。這份身分記錄只存於記憶體，來源不明的 socket 留給維運查核。
+tmux 子程序的 TCC 歸責也受 server 啟動來源影響。工作台的背景初始化與既有輪詢會檢查原本的 socket，確認缺少 socket 時啟動 server。只有以本次標記啟動的 server 會保持運作等待工作階段。已運行或搶先建立的 server 保留其原有設定與歸責。
+
+工作台把自建 server 的身分原子存入既有私人資料目錄的 `tmux-owner.json`。記錄包含 socket 實際路徑、UID、server PID、裝置、inode 與 mtime。只有確認舊 PID 已不存在、socket 拒絕連線且身分逐欄符合時才恢復，因而可跨 web 更新。缺少、損壞或權限不符的記錄與來源不明的 socket 保留給維運查核。
 
 原本選配的 Remote Control 常駐器等 server 可連後才建 session。可用 `tmux -N` 時以非啟動模式送出命令，舊版由已連上的 server 執行建 session 命令。工作台網址、launchd 服務及 tmux socket 沿用原設定。
 

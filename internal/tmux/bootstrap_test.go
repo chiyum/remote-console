@@ -75,7 +75,7 @@ func requireBootstrap(t *testing.T, b *Bootstrap, want bool) {
 
 func TestBootstrapColdAndExistingWithoutSessions(t *testing.T) {
 	f := newBootstrapFixture(t, "")
-	b := f.runner.Bootstrap()
+	b := f.runner.Bootstrap(f.dir)
 	requireBootstrap(t, b, true)
 	if got := f.run(t, "show-options", "-sv", "exit-empty"); got != "off" {
 		t.Fatalf("created server exit-empty = %q", got)
@@ -98,38 +98,52 @@ func TestBootstrapColdAndExistingWithoutSessions(t *testing.T) {
 }
 
 func TestBootstrapRecoversAfterOwnServerExitsNaturally(t *testing.T) {
-	f := newBootstrapFixture(t, "")
-	b := f.runner.Bootstrap()
+	t.Run("system", func(t *testing.T) { testOwnServerRecovery(t, "") })
+	t.Run("native-3.0a", func(t *testing.T) { testOwnServerRecovery(t, legacyTmux(t)) })
+}
+
+func testOwnServerRecovery(t *testing.T, bin string) {
+	t.Helper()
+	f := newBootstrapFixture(t, bin)
+	b := f.runner.Bootstrap(f.dir)
 	requireBootstrap(t, b, true)
-	if b.owned == nil {
-		t.Fatal("created server ownership was not recorded")
+	old, err := b.owners.load()
+	if err != nil {
+		t.Fatalf("created server ownership was not recorded: %v", err)
 	}
-	old := b.owned
 	ready := filepath.Join(f.dir, "exit")
 	f.run(t, "new-session", "-ds", "existing", "--", "/bin/sh", "-c",
 		fmt.Sprintf("while [ ! -f %q ]; do sleep 0.1; done", ready))
 	pid := f.run(t, "display-message", "-p", "#{pid}")
-	if pid != strconv.Itoa(old.pid) {
-		t.Fatalf("ownership PID = %d, want %s", old.pid, pid)
+	if pid != strconv.Itoa(old.PID) {
+		t.Fatalf("ownership PID = %d, want %s", old.PID, pid)
+	}
+	// tmux toggles the socket mode as clients attach and detach.
+	if err := os.Chmod(f.socket, 0700); err != nil {
+		t.Fatal(err)
 	}
 	f.run(t, "set-option", "-s", "exit-empty", "on")
+	// The next workbench process should preserve the live server and recover it
+	// when it exits, using the record left by the prior process.
+	b = f.runner.Bootstrap(f.dir)
 	requireBootstrap(t, b, false)
 	if err := os.WriteFile(ready, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "original server exit", func() bool { return syscall.Kill(old.pid, 0) == syscall.ESRCH })
+	waitFor(t, "original server exit", func() bool { return syscall.Kill(old.PID, 0) == syscall.ESRCH })
 	requireBootstrap(t, b, true)
 	if got := f.run(t, "show-options", "-sv", "exit-empty"); got != "off" {
 		t.Fatalf("recreated server exit-empty = %q", got)
 	}
-	if b.owned == nil || b.owned.pid == old.pid {
-		t.Fatalf("created server ownership was not refreshed: %+v", b.owned)
+	current, err := b.owners.load()
+	if err != nil || current.PID == old.PID {
+		t.Fatalf("created server ownership was not refreshed: %+v, %v", current, err)
 	}
 }
 
 func TestBootstrapPreservesCompetingCreator(t *testing.T) {
 	f := newBootstrapFixture(t, "")
-	b := f.runner.Bootstrap()
+	b := f.runner.Bootstrap(f.dir)
 	run := b.run
 	b.run = func(ctx context.Context, env []string, args ...string) (string, error) {
 		if args[0] == "start-server" {
@@ -138,8 +152,8 @@ func TestBootstrapPreservesCompetingCreator(t *testing.T) {
 		return run(ctx, env, args...)
 	}
 	requireBootstrap(t, b, false)
-	if b.owned != nil {
-		t.Fatalf("competing server became owned: %+v", b.owned)
+	if _, err := b.owners.load(); !os.IsNotExist(err) {
+		t.Fatalf("competing server acquired an ownership record: %v", err)
 	}
 	if got := f.run(t, "show-options", "-sv", "exit-empty"); got != "on" {
 		t.Fatalf("competing server exit-empty = %q", got)
@@ -193,7 +207,7 @@ func TestBootstrapPreservesUnknownSocket(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if started, err := f.runner.Bootstrap().Ensure(context.Background()); started || err == nil {
+			if started, err := f.runner.Bootstrap(f.dir).Ensure(context.Background()); started || err == nil {
 				t.Fatalf("Ensure = %v, %v; want an unknown endpoint error", started, err)
 			}
 			after, err := os.Lstat(path)
@@ -206,7 +220,7 @@ func TestBootstrapPreservesUnknownSocket(t *testing.T) {
 
 func TestBootstrapDoesNotBindOwnershipToReplacementSocket(t *testing.T) {
 	f := newBootstrapFixture(t, "")
-	b := f.runner.Bootstrap()
+	b := f.runner.Bootstrap(f.dir)
 	run := b.run
 	b.run = func(ctx context.Context, env []string, args ...string) (string, error) {
 		if args[0] == "if-shell" {
@@ -217,12 +231,70 @@ func TestBootstrapDoesNotBindOwnershipToReplacementSocket(t *testing.T) {
 		}
 		return run(ctx, env, args...)
 	}
-	requireBootstrap(t, b, true)
-	if b.owned != nil {
-		t.Fatalf("replacement was bound to startup ownership: %+v", b.owned)
+	if started, err := b.Ensure(context.Background()); !started || err == nil {
+		t.Fatalf("replaced after startup: Ensure = %v, %v", started, err)
+	}
+	if _, err := b.owners.load(); !os.IsNotExist(err) {
+		t.Fatalf("replacement was bound to startup ownership: %v", err)
 	}
 	if got := f.run(t, "show-options", "-sv", "exit-empty"); got != "on" {
 		t.Fatalf("replacement server exit-empty = %q", got)
+	}
+}
+
+func TestBootstrapPreservesSocketWithMismatchedProof(t *testing.T) {
+	for _, kind := range []string{"path", "mtime", "replacement-inode", "corrupt-record"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newBootstrapFixture(t, "")
+			b := f.runner.Bootstrap(f.dir)
+			requireBootstrap(t, b, true)
+			owner, err := b.owners.load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.run(t, "kill-server")
+			waitFor(t, "isolated server exit", func() bool { return syscall.Kill(owner.PID, 0) == syscall.ESRCH })
+			if _, err := os.Lstat(f.socket); os.IsNotExist(err) {
+				t.Skip("native tmux removed the socket on exit")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "path":
+				owner.Path += ".different"
+				err = b.owners.save(owner)
+			case "mtime":
+				mtime := time.Unix(0, owner.Mtime).Add(-time.Second)
+				err = os.Chtimes(f.socket, mtime, mtime)
+			case "replacement-inode":
+				if err := os.Rename(f.socket, f.socket+".retained"); err != nil {
+					t.Fatal(err)
+				}
+				listener, listenErr := net.ListenUnix("unix", &net.UnixAddr{Name: f.socket, Net: "unix"})
+				if listenErr != nil {
+					t.Fatal(listenErr)
+				}
+				listener.SetUnlinkOnClose(false)
+				err = listener.Close()
+			case "corrupt-record":
+				err = os.WriteFile(filepath.Join(f.dir, ownerFilename), []byte("{}"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.Lstat(f.socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b = f.runner.Bootstrap(f.dir)
+			if started, err := b.Ensure(context.Background()); started || err == nil {
+				t.Fatalf("ownership mismatch: Ensure = %v, %v", started, err)
+			}
+			after, err := os.Lstat(f.socket)
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatalf("socket changed despite ownership mismatch: %v", err)
+			}
+		})
 	}
 }
 
@@ -231,14 +303,7 @@ func TestKeeperWaitsForWorkbenchServer(t *testing.T) {
 		t.Run(version, func(t *testing.T) {
 			var bin string
 			if version == "native-3.0a" {
-				bin = os.Getenv("DC_TEST_LEGACY_TMUX")
-				if bin == "" {
-					t.Skip("set DC_TEST_LEGACY_TMUX to exercise native tmux 3.0a")
-				}
-				out, err := exec.Command(bin, "-V").CombinedOutput()
-				if err != nil || strings.TrimSpace(string(out)) != "tmux 3.0a" {
-					t.Fatalf("unexpected legacy binary: %s (%v)", out, err)
-				}
+				bin = legacyTmux(t)
 			}
 			f := newBootstrapFixture(t, bin)
 			home := filepath.Join(f.dir, "space and '$HOME")
@@ -276,10 +341,10 @@ func TestKeeperWaitsForWorkbenchServer(t *testing.T) {
 			if _, err := os.Lstat(f.socket); !os.IsNotExist(err) {
 				t.Fatalf("keeper created a server before web: %v", err)
 			}
-			b := f.runner.Bootstrap()
+			b := f.runner.Bootstrap(f.dir)
 			requireBootstrap(t, b, true)
-			if b.owned == nil {
-				t.Fatal("empty server ownership was not recorded")
+			if _, err := b.owners.load(); err != nil {
+				t.Fatalf("empty server ownership was not recorded: %v", err)
 			}
 			waitFor(t, "keeper pane receipt", func() bool { _, err := os.Stat(receipt); return err == nil })
 			out, err := os.ReadFile(receipt)
@@ -297,6 +362,19 @@ func TestKeeperWaitsForWorkbenchServer(t *testing.T) {
 			testKeeperDisconnectRace(t, f, k.Env)
 		})
 	}
+}
+
+func legacyTmux(t *testing.T) string {
+	t.Helper()
+	bin := os.Getenv("DC_TEST_LEGACY_TMUX")
+	if bin == "" {
+		t.Skip("set DC_TEST_LEGACY_TMUX to exercise native tmux 3.0a")
+	}
+	out, err := exec.Command(bin, "-V").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "tmux 3.0a" {
+		t.Fatalf("unexpected legacy binary: %s (%v)", out, err)
+	}
+	return bin
 }
 
 func testKeeperDisconnectRace(t *testing.T, f bootstrapFixture, env []string) {

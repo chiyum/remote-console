@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 const bootstrapMarker = "DC_TMUX_BOOTSTRAP_NONCE"
@@ -21,19 +20,15 @@ var (
 	refusedSocketMessage = regexp.MustCompile(`^no server running on (/[^\r\n]+)$`)
 )
 
-// Bootstrap 由工作台單一輪詢迴圈呼叫，只在記憶體保存自己建立的 socket 身分。
+// Bootstrap 由工作台單一輪詢迴圈呼叫。既有私人資料目錄保存自己建立的 socket 身分。
 type Bootstrap struct {
-	run   func(context.Context, []string, ...string) (string, error)
-	owned *ownedSocket
+	run    func(context.Context, []string, ...string) (string, error)
+	owners ownerStore
 }
 
-type ownedSocket struct {
-	path string
-	pid  int
-	info os.FileInfo
+func (r ExecRunner) Bootstrap(dataDir string) *Bootstrap {
+	return &Bootstrap{run: r.run, owners: ownerStore{dir: dataDir}}
 }
-
-func (r ExecRunner) Bootstrap() *Bootstrap { return &Bootstrap{run: r.run} }
 
 // Ensure 啟動缺少的 tmux，並保留現用 server 與不明 socket。
 func (b *Bootstrap) Ensure(ctx context.Context) (bool, error) {
@@ -68,8 +63,19 @@ func (b *Bootstrap) Ensure(ctx context.Context) (bool, error) {
 	// 用 tmux 實際開啟的路徑。若父目錄有 symlink，清理 .. 可能會改成不同的目錄項。
 	path := match[1]
 	info, statErr := os.Lstat(path)
-	if !errors.Is(statErr, os.ErrNotExist) && (statErr != nil || !refused || !b.isStale(path, info)) {
-		return false, fmt.Errorf("保留無法確認的 tmux socket %q", path)
+	if !errors.Is(statErr, os.ErrNotExist) {
+		if statErr != nil || !refused || info.Mode()&os.ModeSocket == 0 {
+			return false, fmt.Errorf("保留無法確認的 tmux socket %q", path)
+		}
+		owner, err := b.owners.load()
+		if err != nil || !owner.stale(path, info) {
+			return false, fmt.Errorf("保留無法確認的 tmux socket %q", path)
+		}
+		// 讀取證明期間若端點變更，等下一輪重新探測。
+		latest, err := os.Lstat(path)
+		if err != nil || !owner.stale(path, latest) {
+			return false, fmt.Errorf("保留無法確認的 tmux socket %q", path)
+		}
 	}
 	out, err := b.run(ctx, []string{bootstrapMarker + "=" + nonce},
 		"start-server", ";", "if-shell", "-F", condition, setOptions)
@@ -79,33 +85,33 @@ func (b *Bootstrap) Ensure(ctx context.Context) (bool, error) {
 	if strings.TrimSpace(out) != "off" {
 		return false, nil
 	}
-	b.recordOwner(ctx, path, condition)
+	if err := b.recordOwner(ctx, path, condition); err != nil {
+		return true, fmt.Errorf("無法保存 tmux 所有權記錄: %w", err)
+	}
 	return true, nil
 }
 
-func (b *Bootstrap) recordOwner(ctx context.Context, path, condition string) {
-	b.owned = nil
+func (b *Bootstrap) recordOwner(ctx context.Context, path, condition string) error {
 	info, statErr := os.Lstat(path)
 	// tmux 3.0a 的 display-message 需要 pane。run-shell 的直接父程序是 server。
 	// 只在兩次 stat 之間收到同一啟動標記的回應時記錄，並從 server 環境清除標記。
-	ack := "set-environment -gu " + bootstrapMarker + ` ; run-shell 'printf "%s\n" "$PPID"'`
+	ack := "set-environment -gu " + bootstrapMarker + " ; run-shell '" + serverPIDJob + "'"
 	out, err := b.run(ctx, nil, "if-shell", "-F", condition, ack)
 	pid, parseErr := strconv.Atoi(strings.TrimSpace(out))
-	if statErr != nil || err != nil || parseErr != nil || pid < 2 || info.Mode()&os.ModeSocket == 0 {
-		return
+	if statErr != nil || err != nil || parseErr != nil {
+		return fmt.Errorf("無法確認剛建立的 tmux socket 身分")
 	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uint32(os.Getuid()) {
-		return
+	identity, ok := identifySocket(path, pid, info)
+	if !ok {
+		return fmt.Errorf("無法確認剛建立的 tmux socket 身分")
 	}
 	verified, err := os.Lstat(path)
-	if err == nil && os.SameFile(info, verified) {
-		b.owned = &ownedSocket{path: path, pid: pid, info: verified}
+	if err != nil {
+		return fmt.Errorf("剛建立的 tmux socket 已變更")
 	}
-}
-
-func (b *Bootstrap) isStale(path string, info os.FileInfo) bool {
-	old := b.owned
-	return old != nil && old.path == path && info.Mode()&os.ModeSocket != 0 &&
-		os.SameFile(old.info, info) && errors.Is(syscall.Kill(old.pid, 0), syscall.ESRCH)
+	confirmed, ok := identifySocket(path, pid, verified)
+	if !ok || confirmed != identity {
+		return fmt.Errorf("剛建立的 tmux socket 已變更")
+	}
+	return b.owners.save(identity)
 }
