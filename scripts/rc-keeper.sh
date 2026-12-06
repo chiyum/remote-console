@@ -1,6 +1,6 @@
 #!/bin/bash
 # Remote Control 常駐器（選用，預設不裝；install.sh 只在設了 DC_RC_PROFILE 時才裝，launchd KeepAlive 跑本腳本）：
-#   - tmux session 不存在 → 重建：有 aiuse 時執行 aiuse claude <profile> remote-control；
+#   - 等工作台建立 tmux server，再重建缺少的 session：有 aiuse 時執行 aiuse claude <profile> remote-control；
 #     沒有 aiuse（直接模式）時以預設帳號執行 claude remote-control，DC_RC_PROFILE 只用來命名。
 #     每次重建都重新判斷，與網頁新開 session 的模式判斷一致。
 #   - 本腳本自己不會因 claude／aiuse 不在而結束（只記 log、照冷卻重試），launchd 不會陷入快速重啟迴圈。
@@ -46,6 +46,22 @@ claude_bin() {
   command -v claude 2>/dev/null || true
 }
 
+tmux_words() {
+  local arg ch i
+  for arg in "$@"; do
+    printf '"'
+    for ((i = 0; i < ${#arg}; i++)); do
+      ch="${arg:i:1}"
+      case "$ch" in
+        '"'|'\'|'$'|'~') printf '\\%s' "$ch" ;;
+        $'\n') printf '\\n' ;;
+        *) printf '%s' "$ch" ;;
+      esac
+    done
+    printf '" '
+  done
+}
+
 start_session() {
   local argv
   if [ -f "$AIUSE" ] && [ -x "$AIUSE" ]; then
@@ -63,20 +79,36 @@ start_session() {
   # 選項與建 session 放在同一次 tmux 呼叫（\; 串接，server 依序執行完才處理子程序結束）：
   # 若分開下，remote-control 立刻失敗時 pane 會在 remain-on-exit 生效前就消失，錯誤畫面也跟著丟。
   # @aiuse_profile 只在 aiuse 模式寫：直接模式沒有 profile，不冒充 aiuse 管理的 session。
-  local tag=(set-option -q -t "=$SESSION:" @dc_created 1)
-  if [ "${argv[0]}" = "$AIUSE" ]; then
-    tag=(set-option -q -t "=$SESSION:" @aiuse_profile "$PROFILE" \; set-option -q -t "=$SESSION:" @aiuse_tool claude \; "${tag[@]}")
+  local target="=$SESSION:" command
+  local create=(new-session -d -s "$SESSION" -c "$HOME")
+  local base_options=(set-option -q -t "$target" remain-on-exit on)
+  local tags=(set-option -q -t "$target" @dc_created 1)
+  if "$TMUX_BIN" -N -V >/dev/null 2>&1; then
+    if [ "${argv[0]}" = "$AIUSE" ]; then
+      tags+=(\; set-option -q -t "$target" @aiuse_profile "$PROFILE" \; set-option -q -t "$target" @aiuse_tool claude)
+    fi
+    "$TMUX_BIN" -N "${create[@]}" -e "PATH=$PATH" -e "LANG=${LANG:-en_US.UTF-8}" -- "${argv[@]}" \
+      \; "${base_options[@]}" \; "${tags[@]}" || return 1
+  else
+    # 舊 tmux 沒有 -N 和 -e。讓既有 server 解析命令，PATH/LANG 由 pane 的 env 設定。
+    command="$(tmux_words "${create[@]}" -- /usr/bin/env "PATH=$PATH" "LANG=${LANG:-en_US.UTF-8}" "${argv[@]}")"
+    command+="; $(tmux_words "${base_options[@]}"); $(tmux_words "${tags[@]}")"
+    if [ "${argv[0]}" = "$AIUSE" ]; then
+      command+="; $(tmux_words set-option -q -t "$target" @aiuse_profile "$PROFILE")"
+      command+="; $(tmux_words set-option -q -t "$target" @aiuse_tool claude)"
+    fi
+    "$TMUX_BIN" if-shell -F 1 "$command" || return 1
   fi
-  "$TMUX_BIN" new-session -d -s "$SESSION" -c "$HOME" \
-    -e "PATH=$PATH" -e "LANG=${LANG:-en_US.UTF-8}" -- \
-    "${argv[@]}" \; \
-    set-option -q -t "=$SESSION:" remain-on-exit on \; \
-    "${tag[@]}" || return 1
   auto_trust
 }
 
 dead_since=0
 while true; do
+  if ! "$TMUX_BIN" show-options -sv exit-empty >/dev/null 2>&1; then
+    dead_since=0
+    sleep "$INTERVAL"
+    continue
+  fi
   if ! "$TMUX_BIN" has-session -t "=$SESSION" 2>/dev/null; then
     dead_since=0
     # 建立失敗（含找不到 claude）時多等一個冷卻再試，不要每 INTERVAL 秒就重試一次。

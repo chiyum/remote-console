@@ -81,18 +81,19 @@ type ArchivedItem struct {
 
 // Collector 定期與事件觸發時重算快照，內容有變才 publish。
 type Collector struct {
-	cfg      config.Config
-	tmux     tmux.Runner
-	hooks    *hookstore.Store
-	tracker  *transcript.Tracker
-	procs    ProcScanner
-	meta     *sessionmeta.Store
-	publish  func([]byte)
-	trigger  chan struct{}
-	mu       sync.Mutex
-	recheck  atomic.Bool // 已排定「第一次看到變化後補看一次」
-	last     []byte
-	lastHash [32]byte
+	cfg        config.Config
+	tmux       tmux.Runner
+	hooks      *hookstore.Store
+	tracker    *transcript.Tracker
+	procs      ProcScanner
+	meta       *sessionmeta.Store
+	ensureTmux func(context.Context) (bool, error)
+	publish    func([]byte)
+	trigger    chan struct{}
+	mu         sync.Mutex
+	recheck    atomic.Bool // 已排定「第一次看到變化後補看一次」
+	last       []byte
+	lastHash   [32]byte
 }
 
 // New 建立 Collector。
@@ -105,6 +106,11 @@ func (c *Collector) SetProcScanner(p ProcScanner) { c.procs = p }
 
 // SetMeta 啟用暱稱與封存（main 於啟動時設定一次；nil＝不啟用）。
 func (c *Collector) SetMeta(m *sessionmeta.Store) { c.meta = m }
+
+// SetTmuxStarter 設定工作台的 tmux 冷啟動與自然退出後的恢復路徑。
+func (c *Collector) SetTmuxStarter(start func(context.Context) (bool, error)) {
+	c.ensureTmux = start
+}
 
 // TriggerAfterStop 在收到 Stop 時呼叫：強制重讀該 transcript，並在 1 秒、3 秒後各補算一次，
 // 涵蓋 claude 在 Stop 之後才把最後幾行寫進 transcript 的情況。
@@ -135,12 +141,32 @@ func (c *Collector) Trigger() {
 func (c *Collector) Run(ctx context.Context) {
 	t := time.NewTicker(c.cfg.PollInterval)
 	defer t.Stop()
+	lastError := ""
+	ensure := func() {
+		if c.ensureTmux == nil {
+			return
+		}
+		started, err := c.ensureTmux(ctx)
+		if err != nil {
+			if ctx.Err() == nil && err.Error() != lastError {
+				lastError = err.Error()
+				log.Printf("[tmux] 無法確認或啟動 server：%v", err)
+			}
+			return
+		}
+		lastError = ""
+		if started {
+			log.Print("[tmux] 工作台已建立 server")
+		}
+	}
+	ensure()
 	c.refresh(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			ensure()
 		case <-c.trigger:
 		}
 		c.refresh(ctx)

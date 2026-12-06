@@ -18,4 +18,10 @@ macOS 的 ad-hoc designated requirement（DR）會隨檔案內容變動。工作
 
 換檔條件包含 launchd web 未載入、UI 與 hook port 無連線及成品驗簽通過。重新啟用後，在原工作台入口以新簽章身分開新工作階段，驗證初次授權、不同內容 A→B→A 的真實操作與負責的程序。作業系統授權以實際操作為準。Apple Events 目標若需額外簽署配置，應依最小需要及實測決定。
 
+## tmux 伺服器啟動順序
+
+tmux 子程序的 TCC 歸責也受 server 啟動來源影響。工作台的背景初始化與既有輪詢會檢查原本的 socket，確認缺少 socket 時啟動 server。只有以本次標記啟動的 server 會保持運作等待工作階段。已運行或搶先建立的 server 保留其原有設定與歸責。輪詢只接手本次工作台建立、已確認退出且仍為同一檔案的遺留 socket。這份身分記錄只存於記憶體，來源不明的 socket 留給維運查核。
+
+原本選配的 Remote Control 常駐器等 server 可連後才建 session。可用 `tmux -N` 時以非啟動模式送出命令，舊版由已連上的 server 執行建 session 命令。工作台網址、launchd 服務及 tmux socket 沿用原設定。
+
 [Apple TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/) · [Apple CLI 簽署說明](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac)

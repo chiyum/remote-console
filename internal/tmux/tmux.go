@@ -24,16 +24,35 @@ type ExecRunner struct{ Path string }
 
 // Run 執行 tmux 並回傳 stdout；失敗時把 stderr 併入錯誤訊息。
 func (r ExecRunner) Run(ctx context.Context, args ...string) (string, error) {
+	return r.run(ctx, nil, args...)
+}
+
+func (r ExecRunner) run(ctx context.Context, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.Path, args...)
+	if len(env) != 0 {
+		cmd.Env = append(cmd.Environ(), env...)
+	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return out.String(), fmt.Errorf("tmux %s: %w: %s", args[0], err, strings.TrimSpace(errb.String()))
+		return out.String(), &commandError{command: args[0], err: err, stderr: errb.String()}
 	}
 	return out.String(), nil
 }
+
+type commandError struct {
+	command string
+	err     error
+	stderr  string
+}
+
+func (e *commandError) Error() string {
+	return fmt.Sprintf("tmux %s: %s: %s", e.command, e.err, strings.TrimSpace(e.stderr))
+}
+
+func (e *commandError) Unwrap() error { return e.err }
 
 // Session 是 tmux session 摘要；@aiuse_* 是 aiuse 與 dev-console 寫入的標記。
 type Session struct {

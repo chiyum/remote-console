@@ -184,4 +184,6 @@ During development and testing, apply updates only to an isolated installation. 
 
 Stage and check the artifact before the maintenance window. Use `apply` or `restore` after the web service is offline. The command verifies the signature and current version and replaces only the binary. After bringing the service back, open a fresh session through the original entry point and verify macOS TCC permissions under the new signing identity. Complete first-time grants in the macOS UI.
 
+On a cold start, the workbench starts the original tmux server. An enabled Remote Control keeper waits for the server before opening its session. Update the installed `rc-keeper.sh` in the same maintenance window on hosts that use the keeper. Running tmux servers retain their attribution and settings. The background startup check preserves an unrecognized socket and logs the reason for the operator to investigate.
+
 See [the update instructions](README.md#受控主機的固定簽章更新) and [ADR 0013](docs/adr/0013-stable-signed-artifacts.md).
