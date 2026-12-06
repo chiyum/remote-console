@@ -37,9 +37,11 @@ set -euo pipefail
 # 所以用「完成旗標」：只有走到正常結束點才標記完成；沒標記就一律以非 0 結束（原本就非 0 的保留原值）。
 DC_INSTALL_DONE=0
 BUILD_OUT=""
+LOCK=""
 on_exit() {
   local rc=$?
   [ -z "$BUILD_OUT" ] || rm -rf "${BUILD_OUT:?}"
+  [ -z "$LOCK" ] || release_unlock
   if [ "$DC_INSTALL_DONE" != "1" ]; then
     [ "$rc" -ne 0 ] || rc=1
     exit "$rc"
@@ -48,6 +50,7 @@ on_exit() {
 trap on_exit EXIT
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+source "$REPO_DIR/scripts/artifact-lib.sh"
 TARGET_HOME="${TARGET_HOME:-$HOME}"
 NO_LOAD="${NO_LOAD:-0}"
 
@@ -55,15 +58,12 @@ NO_LOAD="${NO_LOAD:-0}"
 # 只有「目標家目錄＝這個帳號真正的家目錄」才可能碰 launchctl／tailscale／tmux（與 brew）。
 # 真正的家目錄取自目錄服務（dscl），不信 ${HOME}：驗收常以 env -i HOME=<假目錄> 執行，${HOME} 會被換掉，
 # 但 launchctl 的 gui/<uid> 網域、tailscale 與 tmux server 仍是真機的。不相同時一律強制只產檔／只刪檔。
-real_home() {
-  local h
-  h="$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')"
-  [ -n "$h" ] || h="$(eval "printf '%s' ~$(id -un)")"
-  (cd "$h" 2>/dev/null && pwd -P) || printf '%s' "$h"
-}
-resolve_dir() { (cd "$1" 2>/dev/null && pwd -P) || printf '%s' "$1"; }
-REAL_HOME="$(real_home)"
-if [ "$(resolve_dir "$TARGET_HOME")" != "$REAL_HOME" ]; then
+REAL_HOME="$(release_real_home)" || release_fail "無法確認登入家目錄"
+TARGET_HOME="$(release_target_home "$TARGET_HOME")"
+TARGET_IS_REAL=0
+if release_same_dir "$TARGET_HOME" "$REAL_HOME"; then
+  TARGET_IS_REAL=1
+else
   if [ "${NO_LOAD:-}" != "1" ]; then
     echo "提醒：TARGET_HOME（${TARGET_HOME}）不是本帳號的家目錄（${REAL_HOME}），改為只處理檔案、不呼叫 launchctl／tailscale／tmux。" >&2
   fi
@@ -74,6 +74,22 @@ BIN_DIR="$PREFIX/bin"
 RUN_DIR="$PREFIX/run"
 LOG_DIR="$TARGET_HOME/Library/Logs/dev-console"
 LA_DIR="$TARGET_HOME/Library/LaunchAgents"
+if [ "$TARGET_IS_REAL" = 0 ]; then
+  release_check_dirs "$TARGET_HOME/.local" "$TARGET_HOME/.local/share" "$PREFIX" "$BIN_DIR" "$RUN_DIR" \
+    "$TARGET_HOME/Library" "$TARGET_HOME/Library/Logs" "$LOG_DIR" "$LA_DIR" \
+    "$TARGET_HOME/.claude" "$TARGET_HOME/.ai-profiles" "$TARGET_HOME/.ai-profiles/claude"
+fi
+release_load_policy
+if [ -n "$RELEASE_TEAM" ]; then
+  [ "$TARGET_IS_REAL" = 0 ] ||
+    release_fail "已配置正式簽章政策。現役安裝請用 scripts/artifact.sh 分段更新。"
+  [ -n "${DC_SIGNED_ARTIFACT:-}" ] && release_digest "${DC_SIGNED_ARTIFACT_SHA256:-}" ||
+    release_fail "請提供 DC_SIGNED_ARTIFACT 及可信的 DC_SIGNED_ARTIFACT_SHA256"
+elif [ -n "${DC_SIGNED_ARTIFACT:-}${DC_SIGNED_ARTIFACT_SHA256:-}${DC_MIGRATE_FROM_SHA256:-}" ]; then
+  release_fail "受控成品需要先配置本機簽章政策"
+else
+  release_check_unmanaged_binary "$BIN_DIR/dev-console"
+fi
 UID_NUM="$(id -u)"
 UI_PORT="${DC_UI_PORT:-7690}"
 HOOK_PORT="${DC_HOOK_PORT:-7691}"
@@ -122,6 +138,15 @@ say() { printf '\n== %s\n' "$*"; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "缺少 $1：$2"; }
 [ "$NO_LOAD" = "1" ] && echo "NO_LOAD=1：只產檔，不載入 launchd、不呼叫 tailscale、不動 tmux server。目標家目錄：$TARGET_HOME"
 
+if [ -z "$RELEASE_TEAM" ]; then
+  # 舊安裝的換檔及後續 reload 都與簽章政策建立、apply 互斥。
+  release_check_dirs "$TARGET_HOME/.local" "$TARGET_HOME/.local/share" "$PREFIX" "$BIN_DIR"
+  if [ -d "$PREFIX" ] && [ -O "$PREFIX" ]; then chmod 700 "$PREFIX"; fi
+  release_lock
+  [ -z "$RELEASE_TEAM" ] || release_fail "本機簽章政策已變更，請重新依政策選擇更新入口"
+  release_check_unmanaged_binary "$BIN_DIR/dev-console"
+fi
+
 # ---------- 1. 依賴 ----------
 say "檢查依賴"
 need jq "brew install jq"
@@ -154,28 +179,27 @@ done
 mkdir -p "$BIN_DIR" "$LOG_DIR" "$LA_DIR"
 mkdir -p "$RUN_DIR" && chmod 700 "$PREFIX" "$RUN_DIR"
 
-# 「內容不同才換」的安裝：tmp + mv 原子替換。
-# 不能用 cp/cat 就地覆寫：正在執行的 bash 腳本會從舊位移讀到新內容（見 README「坑」）。
-install_if_changed() { # src dst mode → 有更新回 0，沒變回 1
-  local src="$1" dst="$2" mode="$3"
-  if [ -f "$dst" ] && cmp -s "$src" "$dst"; then
-    return 1
-  fi
-  local tmp
-  tmp="$(mktemp "$(dirname "$dst")/.dc-install.XXXXXX")"
-  cat "$src" > "$tmp"
-  chmod "$mode" "$tmp"
-  mv -f "$tmp" "$dst"
-  echo "已更新：$dst"
-  return 0
-}
-
 # ---------- 2. build ----------
-say "go build"
 WEB_CHANGED=0
 TTYD_CHANGED=0
 RC_CHANGED=0
-if command -v go >/dev/null 2>&1; then
+if [ -n "$RELEASE_TEAM" ]; then
+  say "驗證正式簽章成品"
+  ARTIFACT_CLI="$REPO_DIR/scripts/artifact.sh"
+  current=absent
+  if [ -e "$BIN_DIR/dev-console" ] || [ -L "$BIN_DIR/dev-console" ]; then
+    release_file "$BIN_DIR/dev-console" || fail "現用成品須為實體檔"
+    current="$(release_sha "$BIN_DIR/dev-console")"
+  fi
+  TARGET_HOME="$TARGET_HOME" "$ARTIFACT_CLI" stage "$DC_SIGNED_ARTIFACT" "$DC_SIGNED_ARTIFACT_SHA256"
+  if [ -n "${DC_MIGRATE_FROM_SHA256:-}" ]; then
+    TARGET_HOME="$TARGET_HOME" "$ARTIFACT_CLI" apply \
+      "$DC_SIGNED_ARTIFACT_SHA256" "$DC_MIGRATE_FROM_SHA256" --offline --migrate-adhoc
+  else
+    TARGET_HOME="$TARGET_HOME" "$ARTIFACT_CLI" apply "$DC_SIGNED_ARTIFACT_SHA256" "$current" --offline
+  fi
+elif command -v go >/dev/null 2>&1; then
+  say "go build"
   # 目標 HOME 是別處（例如驗收用假 HOME）時，Go 的建置與模組快取也放到目標 HOME 底下（與 macOS 預設位置同構），
   # 不寫進真實的 ~/Library/Caches/go-build、~/go；-modcacherw 讓模組快取可以被一般 rm 刪掉。
   if [ "$TARGET_HOME" != "$HOME" ]; then
@@ -400,7 +424,13 @@ mv -f "$ENV_TMP" "$PREFIX/install.env"
 
 # ---------- 5. Claude hooks ----------
 say "合併 Claude hooks"
-TARGET_HOME="$TARGET_HOME" bash "$REPO_DIR/scripts/merge-hooks.sh" install "$HOOK_PORT"
+if [ -n "$RELEASE_TEAM" ]; then
+  echo "正式成品的隔離安裝略過 hooks。"
+elif [ "$TARGET_IS_REAL" = 0 ]; then
+  TARGET_HOME="$TARGET_HOME" DC_PROFILES_ROOT="$TARGET_HOME/.ai-profiles" bash "$REPO_DIR/scripts/merge-hooks.sh" install "$HOOK_PORT"
+else
+  TARGET_HOME="$TARGET_HOME" bash "$REPO_DIR/scripts/merge-hooks.sh" install "$HOOK_PORT"
+fi
 
 # ---------- 7. tmux ----------
 say "tmux window-size"

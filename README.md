@@ -95,6 +95,40 @@ DC_TAILNET=example-tailnet \
 
 install.sh 會：brew 裝 tmux／ttyd、go build、判斷模式並印出（aiuse 模式／直接模式，直接模式會列出找到的 `claude`／`codex`）、安裝 binary 與腳本（tmp + mv 原子替換）、產生並載入 launchd plist、寫 `install.env`（0600）、把 hooks 合併進 `~/.claude/settings.json` 與每個 Claude profile 的 settings.json（settings.json 是 symlink 的略過）、檢查 tmux `window-size`、設定 `tailscale serve`。
 
+### 受控主機的固定簽章更新
+
+需要在更新之間保留 macOS 授權身分的既有安裝，可配置 Developer ID 政策。從獨立可信來源核對 Team ID，簽署主機設定為 `signer`，其餘主機設定為 `verifier`。同一份簽署成品與發布摘要供各主機使用。政策固定存於 `~/.local/share/dev-console/signing-policy`，每次執行都會讀取。請在主機的私有維運紀錄備份政策。
+
+```sh
+scripts/artifact.sh configure "$TEAM_ID" signer
+scripts/artifact.sh build "$PWD/dev-console-A" "$DEVELOPER_ID_CERT_SHA1"
+# 其他主機依獨立核對過的同一 Team ID 設定 verifier。
+scripts/artifact.sh configure "$TEAM_ID" verifier
+```
+
+簽署命令用憑證 SHA-1 選擇本機鑰匙圈身分，附加安全時間戳及 hardened runtime。簽署主機可從同內容及相同政策的快取重用經驗證的成品。輸出檔內容相同時可原樣重用，新版本請指定新的輸出檔名。傳送二進位成品與可信的 SHA-256 即可。
+
+在每個受控主機以發布摘要 `SHA_A` 與已盤點的現用摘要 `CURRENT_SHA` 分段操作。先暫存及檢查，兩步皆可在服務運作中執行。
+
+```sh
+scripts/artifact.sh stage ./dev-console-A "$SHA_A"
+scripts/artifact.sh check "$SHA_A" "$CURRENT_SHA"
+```
+
+第一次從 ad-hoc 升級，`check` 與 `apply` 都要另加 `--migrate-adhoc`，並傳入先前確認的現用 ad-hoc SHA-256。正式版本間的升降版會核對兩方向的 designated requirement。
+
+開發與測試階段只在隔離環境套用。部署操作者明示切換後，可在維護時段按需要停止受影響的工作台舊程序，先卸載 web 再換檔。停止 web 會斷開 web 終端機連線，舊工作階段無須續接或與新身分相容。保留專案資料與未提交修改，無關服務維持運作。
+
+```sh
+scripts/artifact.sh apply "$SHA_A" "$CURRENT_SHA" --offline
+```
+
+`apply` 只換成品，檢查 launchd web 已卸載、UI 和 hook port 無連線，狀態未知會保留現用檔。由操作者在同一維護時段重新啟用 web，從原入口用新簽章身分開新工作階段。在 macOS 正常介面完成首次授權後，實測所需的 TCC 權限。要回到上一個通過驗簽的正式版本，用 `scripts/artifact.sh restore "$PREVIOUS_SHA" "$CURRENT_SHA" --offline`，離線條件相同。遷移前的 ad-hoc 備份另行保存。
+
+配置政策後，真家目錄的全量 `install.sh` 會指引到此窄更新入口。隔離的 `TARGET_HOME` 可用 `DC_SIGNED_ARTIFACT` 與 `DC_SIGNED_ARTIFACT_SHA256` 產檔測試，使用相同的簽章檢查，並略過 hooks。若已簽署的主機遺失政策，先從可信備份還原。
+
+詳見 [ADR 0013](docs/adr/0013-stable-signed-artifacts.md)。
+
 - **重跑與升級**：`git pull` 後直接 `./install.sh`。只有 `DC_LABEL_PREFIX`、`DC_ALLOWED_LOGINS`、`DC_TAILNET`、`DC_RC_PROFILE` 四個沒給時會從 `install.env` 讀回（明確設成空值＝清空，例如 `DC_RC_PROFILE=` 取消常駐；`DC_ALLOWED_LOGINS=` 會被擋下）；其餘參數（`DC_UI_PORT`／`DC_HOOK_PORT`、`DC_TTYD_*`、`DC_AIUSE_PATH`、`DC_CLAUDE_BIN`／`DC_CODEX_BIN`、`DC_TS_HOSTNAME`）不會記住，改過預設值的話重跑時要再給一次。資料目錄裡既有的配對、暱稱、燈號、hook-token 不會被覆寫，既有 tmux session 不會被關；serve 已指向本服務時不重設。
 - **只產檔不啟動**：加 `NO_LOAD=1`（可再加 `TARGET_HOME=<目錄>` 指定目標家目錄），只寫出 binary、腳本、plist、install.env 與 hooks，不執行 `launchctl`、不呼叫 `tailscale`、不動 tmux server、不呼叫 `brew`（Homebrew 路徑用 `BREW_PREFIX` 或依 CPU 推算 `/opt/homebrew`／`/usr/local`）；`TARGET_HOME` 不是本機家目錄時，go build 的快取（`GOCACHE`／`GOPATH`／`GOMODCACHE`）放在目標家目錄底下的 `Library/Caches/go-build`、`go/`，不寫進真實家目錄；主機名用 `DC_TS_HOSTNAME`（預設本機 LocalHostName）＋`DC_TAILNET` 組成。之後在本機家目錄拿掉 `NO_LOAD` 重跑即正式啟用。
 - 第一次在某個 tailnet 用 serve 時，install.sh 會印出「Serve is not enabled on your tailnet」與啟用網址（不會卡住）。到網址按啟用後重跑 install.sh。啟用 HTTPS 憑證會讓機器名稱出現在公開的 Certificate Transparency 紀錄。

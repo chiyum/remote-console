@@ -175,3 +175,13 @@ New dashboard launches use `--yolo` to approve tools automatically and turn off 
 Reconnecting uses the running process and its existing permissions. To restart a conversation with full permissions from the host terminal, use `aiuse agy <profile> --yolo --conversation <id>`. A CLI launch without a full-access flag uses restricted mode.
 Update the adapter before switching the dashboard binary. To roll back, restore and reload the dashboard before restoring the adapter.
 Use the matching version of `scripts/ttyd-attach.sh` for pane identity checks. See [ADR 0011](docs/adr/0011-antigravity-multi-profile-sessions.md).
+
+## Stable signing for managed installations
+
+An existing installation can enroll in a host-local Developer ID policy for a trusted Team ID. Use `scripts/artifact.sh configure` to designate one signing host and verify that host's artifacts on each receiver. First migration from an ad-hoc build is explicit and requires the known current SHA-256.
+
+During development and testing, apply updates only to an isolated installation. The deployment operator explicitly initiates a live cutover and can stop the affected workbench processes as needed. Existing sessions may disconnect and do not need to resume under the new identity. Preserve project data and uncommitted changes and leave unrelated services running.
+
+Stage and check the artifact before the maintenance window. Use `apply` or `restore` after the web service is offline. The command verifies the signature and current version and replaces only the binary. After bringing the service back, open a fresh session through the original entry point and verify macOS TCC permissions under the new signing identity. Complete first-time grants in the macOS UI.
+
+See [the update instructions](README.md#受控主機的固定簽章更新) and [ADR 0013](docs/adr/0013-stable-signed-artifacts.md).
