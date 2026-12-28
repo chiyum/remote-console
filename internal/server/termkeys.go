@@ -147,9 +147,9 @@ func (s *Server) handleScroll(w http.ResponseWriter, r *http.Request, id Identit
 
 // keybarSnippet 注入到 ttyd index 的 </head> 前。檔案由總覽頁的靜態檔提供（/term/ 的 CSP 允許 'self'）。
 // 開頭的 termguard.js 是同步 script（ADR 0006）：ttyd 的 script 在 <body>，晚於它執行，才包得到 WebSocket。
-const keybarSnippet = termGuardSnippet + `<link rel="stylesheet" href="/keybar.css"><script src="/keybar.js" defer></script>`
+const keybarSnippet = termGuardSnippet + `<link rel="stylesheet" href="/keybar.css"><script src="/termime.js" defer></script><script src="/keybar.js" defer></script>`
 
-// injectKeybar 在第一個 </head> 前插入按鍵列的 css／js；找不到就原樣回傳 false（終端機仍可用，只是沒有按鍵列）。
+// injectKeybar 在第一個 </head> 前插入終端機腳本及按鍵列；找不到就原樣回傳 false。
 // 只依賴 </head>，不依賴 ttyd 的 bundle 內容，ttyd 升版不易壞。
 func injectKeybar(html []byte) ([]byte, bool) {
 	i := bytes.Index(html, []byte("</head>"))
