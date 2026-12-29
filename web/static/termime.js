@@ -96,7 +96,10 @@
     }
 
     term.attachCustomKeyEventHandler((event) => {
-      if (event.type !== "keydown" || composing || event.isComposing) return true;
+      // 組字中瀏覽器可能送出非 229 的確認鍵（如空白鍵、Enter，且帶 isComposing=true）。
+      // 攔截 keydown／keypress，避免 xterm 提早 _finalizeComposition(false) 或誤送確認鍵，統一等 compositionend 結算。
+      if (event.type !== "keyup" && event.isComposing && event.keyCode !== 229) return false;
+      if (event.type !== "keydown" || composing) return true;
       if (event.keyCode !== 229) {
         flush();
         // xterm 讓 Shift、Ctrl、Alt 單鍵通過，這些鍵無需提早結束組字。
@@ -112,9 +115,15 @@
       }
       return false;
     });
-    // 部分瀏覽器也會走 xterm 的 input 直送分支，這一輪只由 flush 處理。
+    // 攔截與組字或 229 差異結算重疊的 input，避免 xterm 的 _inputEvent(insertText) 搶送造成重複。
     term.element.addEventListener("input", (event) => {
-      if (event.target !== ta || pending === null || event.isComposing) return;
+      if (event.target !== ta) return;
+      if ((composing || ending !== undefined) && event.inputType === "insertText") {
+        event.stopPropagation();
+        return;
+      }
+      if (pending === null) return;
+      if (event.isComposing && event.inputType !== "insertText") return;
       event.stopPropagation();
       if (draining) {
         flush();

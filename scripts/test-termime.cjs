@@ -12,9 +12,14 @@ const html = execFileSync("curl", [
 const snippet = fs.readFileSync("internal/server/termkeys.go", "utf8")
   .match(/const keybarSnippet = termGuardSnippet \+ `([^`]+)`/)[1];
 
-async function run(browser, nextKey) {
+async function createTerminalPage(browser) {
   const page = await browser.newPage();
   const sent = [];
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+  });
   await page.routeWebSocket("**", (socket) => {
     socket.onMessage((frame) => {
       if (frame[0] === 48) sent.push(frame.subarray(1).toString());
@@ -41,10 +46,16 @@ async function run(browser, nextKey) {
     text, selectionStart: text.length, selectionEnd: text.length,
   });
   const commit = (text) => cdp.send("Input.insertText", { text });
-  const check = async (expected) => {
+  const check = async (expected, label) => {
     await page.waitForTimeout(40);
-    assert.equal(sent.splice(0).join(""), expected);
+    assert.deepEqual(errors, [], `前端不可有 pageerror 或 console.error${label ? `（${label}）` : ""}`);
+    assert.equal(sent.splice(0).join(""), expected, label);
   };
+  return { page, sent, errors, compose, commit, check };
+}
+
+async function run(browser, nextKey) {
+  const { page, errors, compose, commit, check } = await createTerminalPage(browser);
   await page.evaluate(() => {
     const ta = window.term.textarea;
     const key = (type) => ta.dispatchEvent(new KeyboardEvent(type, {
@@ -185,6 +196,142 @@ async function run(browser, nextKey) {
     window.edit(0, "丁");
   });
   await check("丙丁");
+  // A4：Ctrl+C 快捷鍵回歸
+  await page.keyboard.press("Control+c");
+  await check("\x03", "A4 Ctrl+C");
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
+async function runImeDuplicateCases(browser) {
+  const { page, errors, compose, commit, check } = await createTerminalPage(browser);
+
+  // A1 情境 1：組字中按空白鍵定稿（keyCode=32, isComposing=true）不可重複送出
+  await compose("ㄋ");
+  await compose("你好午安");
+  await page.waitForTimeout(20);
+  await page.evaluate(() => {
+    window.term.textarea.dispatchEvent(new KeyboardEvent("keydown", {
+      key: " ", code: "Space", keyCode: 32, isComposing: true, bubbles: true, cancelable: true,
+    }));
+  });
+  await commit("你好午安");
+  await check("你好午安", "A1 情境 1：組字中空白鍵定稿");
+
+  // A1 情境 2：組字中按 Enter 定稿（keyCode=13, isComposing=true）不可重複送出且不可多送 \r
+  await compose("ㄋ");
+  await compose("你好午安");
+  await page.waitForTimeout(20);
+  await page.evaluate(() => {
+    window.term.textarea.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", keyCode: 13, isComposing: true, bubbles: true, cancelable: true,
+    }));
+  });
+  await commit("你好午安");
+  await check("你好午安", "A1 情境 2：組字中 Enter 定稿");
+
+  // A1 反例 1：定稿結算完成後按普通 Enter（isComposing=false）必須送出 \r
+  await page.keyboard.press("Enter");
+  await check("\r", "A1 反例 1：結算後按普通 Enter");
+
+  // A1 反例 2：compositionend 後同 tick 立刻按普通 Enter 與普通字元鍵
+  await page.evaluate(() => {
+    const ta = window.term.textarea;
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true }));
+    ta.dispatchEvent(new CompositionEvent("compositionupdate", { data: "你好午安", bubbles: true }));
+    ta.value += "你好午安";
+    ta.dispatchEvent(new CompositionEvent("compositionend", { data: "你好午安", bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", keyCode: 13, isComposing: false, bubbles: true, cancelable: true,
+    }));
+  });
+  await check("你好午安\r", "A1 反例 2a：compositionend 同 tick 搶按 Enter");
+
+  await page.evaluate(() => {
+    const ta = window.term.textarea;
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true }));
+    ta.dispatchEvent(new CompositionEvent("compositionupdate", { data: "你好午安", bubbles: true }));
+    ta.value += "你好午安";
+    ta.dispatchEvent(new CompositionEvent("compositionend", { data: "你好午安", bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "a", code: "KeyA", keyCode: 65, isComposing: false, bubbles: true, cancelable: true,
+    }));
+  });
+  await check("你好午安a", "A1 反例 2b：compositionend 同 tick 搶按普通字元鍵");
+
+  // A2 情境 1：keyup 後 input(insertText) 先於 compositionend 到達，只送一次
+  await page.evaluate(() => {
+    const ta = window.term.textarea;
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent("keyup", { key: "Process", keyCode: 229, bubbles: true }));
+    ta.value += "你好午安";
+    ta.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "你好午安", bubbles: true }));
+    ta.dispatchEvent(new CompositionEvent("compositionend", { data: "你好午安", bubbles: true }));
+  });
+  await check("你好午安", "A2 情境 1：input(insertText) 先於 compositionend");
+
+  // A2 情境 2：keyup 後 compositionend 先於 input(insertText) 到達，只送一次
+  await page.evaluate(() => {
+    const ta = window.term.textarea;
+    ta.dispatchEvent(new CompositionEvent("compositionstart", { data: "", bubbles: true }));
+    ta.dispatchEvent(new KeyboardEvent("keyup", { key: "Process", keyCode: 229, bubbles: true }));
+    ta.value += "你好午安";
+    ta.dispatchEvent(new CompositionEvent("compositionend", { data: "你好午安", bubbles: true }));
+    ta.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "你好午安", bubbles: true }));
+  });
+  await check("你好午安", "A2 情境 2：compositionend 先於 input(insertText)");
+
+  // A2 反例 1：兩輪獨立組字刻意連打兩次「你好午安」必須送出兩次
+  await compose("ㄋ");
+  await compose("你好午安");
+  await commit("你好午安");
+  await page.waitForTimeout(40);
+  await compose("ㄋ");
+  await compose("你好午安");
+  await commit("你好午安");
+  await check("你好午安你好午安", "A2 反例 1：兩輪獨立組字刻意連打");
+
+  // A2 反例 2：非組字狀態下直接觸發 input(insertText)（如語音聽寫／Emoji）不可誤吞
+  await page.evaluate(() => {
+    const ta = window.term.textarea;
+    ta.dispatchEvent(new KeyboardEvent("keyup", { key: "Unidentified", keyCode: 0, bubbles: true }));
+    ta.value += "語音";
+    ta.dispatchEvent(new InputEvent("input", { inputType: "insertText", data: "語音", bubbles: true }));
+  });
+  await check("語音", "A2 反例 2：非組字直接插字");
+
+  // A3 情境 1 & 2：隱藏輸入框留有前段文字時，未組字收到 keydown(229, isComposing=true) 不重送舊段落
+  await compose("ㄋ");
+  await compose("你好午安");
+  await commit("你好午安");
+  await check("你好午安", "A3 前置：定稿你好午安");
+
+  await page.evaluate(() => {
+    const ta = window.term.textarea;
+    ta.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Process", keyCode: 229, isComposing: true, bubbles: true, cancelable: true,
+    }));
+  });
+  await check("", "A3 情境 1：未組字 keydown(229, isComposing=true) 無變動");
+
+  await page.evaluate(() => {
+    const ta = window.term.textarea;
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    ta.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Process", keyCode: 229, isComposing: true, bubbles: true, cancelable: true,
+    }));
+    ta.value += "喔";
+    ta.dispatchEvent(new InputEvent("input", {
+      inputType: "insertText", data: "喔", isComposing: true, bubbles: true,
+    }));
+    ta.dispatchEvent(new KeyboardEvent("keyup", {
+      key: "Process", keyCode: 229, isComposing: true, bubbles: true,
+    }));
+  });
+  await check("喔", "A3 情境 2：未組字 keydown(229, isComposing=true) 尾端追加喔");
+
+  assert.deepEqual(errors, []);
+  await page.close();
 }
 
 (async () => {
@@ -200,6 +347,7 @@ async function run(browser, nextKey) {
     ]) {
       await run(browser, key);
     }
+    await runImeDuplicateCases(browser);
     console.log("終端機輸入回歸通過");
   } finally {
     await browser.close();
